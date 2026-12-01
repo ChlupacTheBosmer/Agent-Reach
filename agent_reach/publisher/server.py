@@ -19,7 +19,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import core, insights, store
+from . import core, insights, proxies, store
 
 MAX_SKEW = 300
 MAX_BODY = 1_000_000
@@ -40,7 +40,16 @@ def verify(secret: str, header: str, body: bytes, now: float | None = None) -> b
 
 ROUTES = [
     ("GET", r"/v1/networks", lambda db, b, a, m: core.NETWORKS),
-    ("GET", r"/v1/accounts", lambda db, b, a, m: [core.public(x) for x in store.rows(db.execute("SELECT * FROM accounts ORDER BY network, label"))]),
+    ("GET", r"/v1/accounts", lambda db, b, a, m: core.public_accounts(db)),
+    ("POST", r"/v1/accounts/([\w-]+)/proxy", lambda db, b, a, m: proxies.assign(db, m[1], str(b.get("proxy") or ""), a)),
+    ("GET", r"/v1/proxies", lambda db, b, a, m: proxies.list_all(db)),
+    ("POST", r"/v1/proxies", lambda db, b, a, m: proxies.add_addresses(db, b.get("lines", ""), a)),
+    ("POST", r"/v1/proxies/([\w-]+)/check", lambda db, b, a, m: proxies.check(db, m[1], a)),
+    ("POST", r"/v1/proxies/([\w-]+)/rename", lambda db, b, a, m: proxies.rename(db, m[1], b.get("label", ""), a)),
+    ("POST", r"/v1/proxies/([\w-]+)/delete", lambda db, b, a, m: proxies.delete(db, m[1], a)),
+    ("POST", r"/v1/proxies/([\w-]+)/login", lambda db, b, a, m: proxies.login(db, m[1], a)),
+    ("POST", r"/v1/proxies/([\w-]+)/exit-node", lambda db, b, a, m: proxies.set_exit_node(db, m[1], str(b.get("node") or ""), a)),
+    ("POST", r"/v1/tunnels", lambda db, b, a, m: proxies.create_tunnel(db, str(b.get("owner") or ""), a)),
     ("POST", r"/v1/accounts", lambda db, b, a, m: core.create_account(db, b, a)),
     ("PUT", r"/v1/accounts/([\w-]+)/credentials", lambda db, b, a, m: core.set_credentials(db, m[1], b, a)),
     ("POST", r"/v1/accounts/([\w-]+)/check", lambda db, b, a, m: core.check_account(db, m[1], a)),
@@ -148,6 +157,8 @@ def scheduler(stop: threading.Event, every: float = 10.0) -> None:
                 while core.run_due(db):
                     pass
                 insights.collect_due(db)  # one account per round, after publishing
+                proxies.keep_running(db)  # a tunnel whose program stopped starts again
+                proxies.recheck_due(db)  # one address probe per round, each about every 6 hours
             finally:
                 db.close()
         except Exception as exc:  # noqa: BLE001 - keep the queue alive, report the problem
@@ -181,6 +192,8 @@ def main(argv=None) -> int:
     db = store.connect()
     # a post that was being sent when the server stopped may be out already: a person looks (never 'failed', never re-sent)
     db.execute("UPDATE posts SET status='unknown', result='UNKNOWN: interrupted by a restart while sending; it may have gone out, look at the account' WHERE status='running'")
+    proxies.seed_from_file(db)  # new lines of the team's list file become addresses
+    proxies.keep_running(db)  # members' tunnels
     db.close()
     threading.Thread(target=_warm_browser_files, daemon=True).start()
     stop = threading.Event()

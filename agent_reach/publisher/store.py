@@ -1,4 +1,4 @@
-"""SQLite store of the publisher: accounts, posts (the queue) and an append-only log."""
+"""SQLite store of the publisher: accounts, proxies (see proxies.py), posts (the queue) and an append-only log."""
 from __future__ import annotations
 
 import json
@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS drafts (
   created REAL NOT NULL, updated REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS saved_replies (
   id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS proxies (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, owner TEXT NOT NULL, url TEXT NOT NULL,
+  host TEXT NOT NULL UNIQUE, port INTEGER, country TEXT NOT NULL DEFAULT '', city TEXT NOT NULL DEFAULT '',
+  org TEXT NOT NULL DEFAULT '', timezone TEXT NOT NULL DEFAULT '', household INTEGER, ok INTEGER, error TEXT NOT NULL DEFAULT '',
+  checked REAL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS collect_state (
   account TEXT PRIMARY KEY, last_at REAL, next_at REAL NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
   manual_at REAL);

@@ -67,7 +67,9 @@ def home(account_id: str):
     return store.data_dir() / "accounts" / account_id
 
 
-LOCALES = {"CZ": "cs-CZ", "SK": "sk-SK", "PL": "pl-PL", "HU": "hu-HU", "AT": "de-AT", "DE": "de-DE"}
+#: browser language by exit country; anywhere else the browser speaks the team's Czech (a Czech person abroad), never
+#: the exit's language: the senders read the sites' Czech and English labels
+LOCALES = {"CZ": "cs-CZ", "SK": "sk-SK", "PL": "pl-PL", "HU": "hu-HU"}
 
 
 def _probe(proxy: str) -> dict:
@@ -76,7 +78,8 @@ def _probe(proxy: str) -> dict:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
     with opener.open(urllib.request.Request("https://ipinfo.io/json", headers={"User-Agent": "curl/8"}), timeout=25) as r:
         info = json.loads(r.read())
-    return {"country": info.get("country", ""), "timezone": info.get("timezone", ""), "org": info.get("org", "")}
+    return {"country": info.get("country", ""), "timezone": info.get("timezone", ""), "org": info.get("org", ""),
+            "city": info.get("city", "")}
 
 
 #: words in the exit network's name that mean a data centre, not a household.
@@ -101,28 +104,22 @@ def _proxy_setup(proxy: str) -> dict:
     if allowed and info["country"] not in allowed:
         raise Refused(f"the proxy {masked(proxy)} exits in {info['country'] or 'an unknown country'}, "
                       f"not in {', '.join(allowed)}")
-    return {"proxy": proxy, "browser_locale": LOCALES.get(info["country"], "en-US"), "browser_timezone": info["timezone"],
+    return {"proxy": proxy, "browser_locale": LOCALES.get(info["country"], "cs-CZ"), "browser_timezone": info["timezone"],
             "country": info["country"]}
 
 
 def _pool_proxy(db) -> dict:
-    """The first address in the team's proxy list (PUBLISHER_PROXIES, lines ip:port:user:password) that no account
-    uses yet and that works. One address per account, kept for good, so each account always appears from the same
-    household; broken or foreign addresses are skipped."""
-    path = os.environ.get("PUBLISHER_PROXIES", "")
-    if not path or not os.path.isfile(path):
-        raise Refused("enter a proxy for this account (the publisher has no proxy list)")
+    """The first team address (proxies table, see proxies.py) that no account uses yet and that works. One address
+    per account by default, so each account keeps appearing from the same place; broken or refused ones are skipped."""
+    from . import proxies
+    proxies.seed_from_file(db)
     used = {masked(r[0]) for r in db.execute("SELECT proxy FROM accounts WHERE proxy != ''")}
     skipped = []
-    for line in open(path, encoding="utf-8"):
-        parts = line.strip().split(":")
-        if len(parts) != 4:
-            continue
-        proxy = f"http://{parts[2]}:{parts[3]}@{parts[0]}:{parts[1]}"
-        if masked(proxy) in used:
+    for p in store.rows(db.execute("SELECT * FROM proxies WHERE kind='address' ORDER BY created, id")):
+        if p["host"] in used:
             continue
         try:
-            return _proxy_setup(proxy)
+            return _proxy_setup(p["url"])
         except Refused as exc:
             skipped.append(str(exc))
     raise Refused("no free working address in the proxy list" + (f" ({'; '.join(skipped)[:400]})" if skipped else ""))
@@ -143,6 +140,13 @@ def public(acc: dict) -> dict:
     return {**acc, "proxy": masked(acc["proxy"])}
 
 
+def public_accounts(db) -> list:
+    """Every account, each with the id of its proxy (proxies table) when it has one."""
+    hosts = {r[0]: r[1] for r in db.execute("SELECT host, id FROM proxies")}
+    return [{**public(a), "proxy_id": hosts.get(masked(a["proxy"]), "")}
+            for a in store.rows(db.execute("SELECT * FROM accounts ORDER BY network, label"))]
+
+
 def create_account(db, body: dict, actor: str) -> dict:
     network = body.get("network")
     if network not in NETWORKS:
@@ -157,7 +161,13 @@ def create_account(db, body: dict, actor: str) -> dict:
     if platform not in (None, "", "macos", "windows"):
         raise Refused("browser_platform is macos or windows")
     if route == "browser":
-        if proxy:
+        if body.get("proxy_id"):  # a proxy the app's picker chose (permission checked there)
+            from . import proxies
+            p = proxies.row(db, str(body["proxy_id"]))
+            if p["kind"] == "tailscale" and proxies.tunnel_status(p)["state"] != "ready":
+                raise Refused(f"{p['label']} is not ready: {proxies.tunnel_status(p).get('detail', '')}")
+            setup = _proxy_setup(p["url"])
+        elif proxy:
             _check_proxy(proxy)
             setup = _proxy_setup(proxy)
         else:
@@ -427,6 +437,15 @@ def in_home(account_id: str, command: str, payload: dict, timeout: float = 120) 
 
 
 def _run_job(account_id: str, command: str, payload: dict, timeout: float) -> dict:
+    if command not in ("configure", "close"):  # a browser never opens through a tunnel that would not leave from home
+        from . import proxies
+        db = store.connect()
+        try:
+            problem = proxies.route_problem(db, account_id)
+        finally:
+            db.close()
+        if problem:
+            return {"ok": False, "error": problem}
     h = home(account_id)
     h.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "HOME": str(h), "PUBLISHER_ACCOUNT": account_id, "PUBLISHER_DATA": str(store.data_dir())}
