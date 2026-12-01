@@ -174,3 +174,19 @@ def test_adopted_state_is_written_for_the_tunnel_to_start_with(db):
     assert json.loads(f.read_text()) == {"_machinekey": "bWs="} and oct(f.stat().st_mode & 0o777) == "0o600"
     proxies.keep_running(db)
     assert proxies._procs[t].poll() is None
+
+
+def test_a_tunnel_removed_elsewhere_stops_and_a_tagged_device_names_no_person(db):
+    t = proxies.create_tunnel(db, "Petr", "Petr")["id"]
+    assert proxies._procs[t].poll() is None
+    db.execute("DELETE FROM proxies WHERE id=?", (t,))
+    proxies.keep_running(db)
+    assert t not in proxies._procs
+    t = proxies.create_tunnel(db, "Petr", "Petr", start=False)["id"]
+    _logged_in(t)
+    st = json.load(open(proxies.sock(t) + ".json"))
+    st["Self"]["Tags"] = ["tag:publisher"]
+    json.dump(st, open(proxies.sock(t) + ".json", "w"))
+    shown = proxies.tunnel_status(proxies.row(db, t))
+    assert shown["login"] == "" and shown["tailnet"] == "petr.example"
+

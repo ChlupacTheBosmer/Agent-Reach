@@ -241,8 +241,11 @@ def _stop(pid: str) -> None:
 
 
 def keep_running(db) -> None:
-    """Start every tunnel's tailscaled that is not running (at start and every scheduler round)."""
-    for p in store.rows(db.execute("SELECT * FROM proxies WHERE kind='tailscale'")):
+    """Start every tunnel's tailscaled that is not running, stop those whose tunnel is gone (at start and every round)."""
+    rows = store.rows(db.execute("SELECT * FROM proxies WHERE kind='tailscale'"))
+    for pid in set(_procs) - {p["id"] for p in rows}:
+        _stop(pid)
+    for p in rows:
         with contextlib.suppress(OSError):
             _start(p)
 
@@ -268,7 +271,8 @@ def tunnel_status(p: dict) -> dict:
     backend = st.get("BackendState", "")
     self_ = st.get("Self") or {}
     user = (st.get("User") or {}).get(str(self_.get("UserID")), {}) if self_.get("UserID") is not None else {}
-    base = {"tailnet": ((st.get("CurrentTailnet") or {}).get("Name") or ""), "login": user.get("LoginName", ""),
+    # a device that joined with an auth key is "tagged": its user is a placeholder named after the device, not a person
+    base = {"tailnet": ((st.get("CurrentTailnet") or {}).get("Name") or ""), "login": "" if self_.get("Tags") else user.get("LoginName", ""),
             "device": self_.get("HostName", ""), "key_expiry": self_.get("KeyExpiry") or ""}
     if backend in ("NeedsLogin", "NoState", "Stopped") or not self_.get("ID"):
         return {**base, "state": "needs-login", "auth_url": st.get("AuthURL") or "",
