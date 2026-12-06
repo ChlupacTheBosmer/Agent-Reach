@@ -297,6 +297,9 @@ def publish(payload: dict, send: bool = True) -> dict:
     pacing.LIMITS.setdefault(site, (gap, extra, cap))
     with tempfile.TemporaryDirectory(dir=str(Path.home())) as tmp:
         d["media"] = _download(post.get("media") or [], Path(tmp))
+        if (post.get("options") or {}).get("cover"):
+            (Path(tmp) / "cover").mkdir()
+            d["cover_path"] = _download([{"url": post["options"]["cover"]}], Path(tmp) / "cover")[0]["path"]
         if send:
             pacing.before(site)  # this account's write budget: a few a day, never a burst
         result = outbox.SENDERS[post["kind"]](d, send)

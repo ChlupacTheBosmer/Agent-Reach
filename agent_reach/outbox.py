@@ -881,6 +881,8 @@ def _ig_button(pattern: str) -> str:
 
 
 IG_FILE = r"""[...document.querySelectorAll('[role=dialog] input[type=file]')].pop()"""
+#: the Edit step of a video: its "Cover photo > Select from computer" field (takes pictures only)
+IG_COVER_FILE = r"""[...document.querySelectorAll('[role=dialog] input[type=file]')].find(f => /image/.test(f.accept || '') && !/video/.test(f.accept || ''))"""
 IG_CAPTION = r"""[...document.querySelectorAll('[role=dialog] [contenteditable=true]')].find(x => /popis|caption/i.test(x.getAttribute('aria-label') || x.getAttribute('aria-placeholder') || ''))"""
 IG_ALT = r"""[...document.querySelectorAll('[role=dialog] input')].filter(i => /alternativní|alt text/i.test(i.getAttribute('placeholder') || i.getAttribute('aria-label') || ''))"""
 #: Instagram's own "could not share" message: the post is not out
@@ -930,12 +932,20 @@ def instagram(d: dict, send: bool) -> str:
         if tab.click(r"""[...document.querySelectorAll('[role=dialog] svg[aria-label]')].find(s => /oříznutí|crop/i.test(s.getAttribute('aria-label')))"""):
             time.sleep(1)
             tab.click(_ig_button("původní|original"))  # keep the picture as approved, no square crop
+        cover, cover_set = d.get("cover_path"), False
         for _ in range(3):
             if tab.js(f"!!({IG_CAPTION})"):
                 break
+            if cover and not cover_set and tab.js(f"!!({IG_COVER_FILE})"):  # the video's Edit step: "Cover photo"
+                tab.upload(IG_COVER_FILE, [cover], verify=False)
+                cover_set = True
+                time.sleep(3)
             if not tab.click(_ig_button("další|next")):
                 break
             time.sleep(4)
+        if cover and not cover_set:
+            _ig_close(tab)
+            raise SystemExit("Instagram offered no cover photo field for this video; nothing was posted")
         if not tab.wait(IG_CAPTION, 30):
             _ig_close(tab)
             raise SystemExit("Instagram did not reach the caption step; nothing was posted")
@@ -962,7 +972,7 @@ def instagram(d: dict, send: bool) -> str:
             raise SystemExit("no Share button in Instagram's dialog; nothing was posted")
         if not send:
             _ig_close(tab)
-            return f"check ok: logged in as @{want}, {len(media)} file(s) in, caption typed, Share present; discarded, nothing posted"
+            return f"check ok: logged in as @{want}, {len(media)} file(s) in{', cover set' if cover_set else ''}, caption typed, Share present; discarded, nothing posted"
         tab.click(share)
         if not tab.wait(f"({IG_DONE}) || ({IG_FAILED})", 240):
             seen = _norm(tab.js(f"((({IG_TOP}) || {{}}).innerText || '')") or "")[:120]

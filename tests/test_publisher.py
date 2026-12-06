@@ -483,3 +483,15 @@ def test_x_counts_a_link_as_23_characters():
     outbox.validate({"kind": "twitter-post", "text": text, "expected_name": "v4air", "target": "https://x.com/v4air"})
     with pytest.raises(SystemExit, match="too long"):
         outbox.validate({"kind": "twitter-post", "text": "a" * 260 + " " + link, "expected_name": "v4air", "target": "https://x.com/v4air"})
+
+
+def test_instagram_cover_goes_with_a_video_only(db):
+    acc = core.create_account(db, {"network": "instagram", "label": "V4AIR", "owner": "V4AIR", "handle": "v4air.eu", "proxy": "http://u:p@ig.example:8000"}, "petr")
+    db.execute("UPDATE accounts SET status='ok' WHERE id=?", (acc["id"],))
+    reel = {"account": acc["id"], "kind": "instagram-reel", "text": "Hi", "media": [{"url": "https://app/media/videos/a.mp4"}]}
+    assert core.preview(db, {**reel, "options": {"cover": "https://app/media/photos/c.jpg"}})["post"]["options"] == {"cover": "https://app/media/photos/c.jpg"}
+    with pytest.raises(core.Refused, match="JPEG or PNG"):
+        core.preview(db, {**reel, "options": {"cover": "https://app/media/videos/c.mp4"}})
+    with pytest.raises(core.Refused, match="goes with a video"):
+        core.preview(db, {"account": acc["id"], "kind": "instagram-post", "text": "Hi", "media": [{"url": "https://app/a.jpg"}],
+                          "options": {"cover": "https://app/c.jpg"}})

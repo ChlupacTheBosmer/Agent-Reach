@@ -34,8 +34,8 @@ NETWORKS = {
         "facebook-page-post": {"text": 5000, "images": 10, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment"]},
         "facebook-comment-reply": {"text": 2000, "images": 0, "target": "comment"}}},
     "instagram": {"route": "browser", "kinds": {
-        "instagram-post": {"text": 2200, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment"]},
-        "instagram-reel": {"text": 2200, "images": 1, "min_media": 1, "target": "own", "media": "video", "options": ["first_comment"]},
+        "instagram-post": {"text": 2200, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment", "cover"]},
+        "instagram-reel": {"text": 2200, "images": 1, "min_media": 1, "target": "own", "media": "video", "options": ["first_comment", "cover"]},
         "instagram-comment-reply": {"text": 2200, "images": 0, "target": "comment"}}},
     "linkedinpage": {"route": "browser", "kinds": {
         "linkedin-page-post": {"text": 3000, "images": 9, "target": "own", "media": "image, video or document", "options": ["first_comment", "document_title"]},
@@ -325,6 +325,11 @@ def normalize(db, body: dict) -> dict:
     limit = COMMENT_LIMIT.get(acc["network"], spec["text"])
     if options.get("first_comment") and len(options["first_comment"]) > limit:
         raise Refused(f"the first comment is longer than {limit} characters")
+    if options.get("cover"):  # a picture shown for the video in the grid, instead of its first frame
+        if not video or ext(media[0]) != "mp4":
+            raise Refused("a cover picture goes with a video (the first file)")
+        if urlsplit(options["cover"]).scheme != "https" or options["cover"].lower().split("?")[0].rsplit(".", 1)[-1] not in ("jpg", "jpeg", "png"):
+            raise Refused("the cover must be a JPEG or PNG picture at an https address")
     if docs and not options.get("document_title"):
         options["document_title"] = (text.splitlines() or ["Document"])[0][:58]  # LinkedIn asks for a title
     if not docs:
