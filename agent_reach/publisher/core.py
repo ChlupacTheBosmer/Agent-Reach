@@ -346,17 +346,43 @@ def preview(db, body: dict) -> dict:
     return {"post": post, "hash": digest(post), "warnings": warnings}
 
 
+_REHEARSALS: dict = {}  # id -> {"state": running|done, "ok", "result"}; kept in memory, a restart forgets them
+
+
 def rehearse(db, body: dict, actor: str) -> dict:
     """Walk a post through the network's own screens up to the Post button, then throw it away: nothing goes out.
-    Says whether today's screens still match what the sender expects (and tries the file upload for real)."""
+    Says whether today's screens still match what the sender expects (and tries the file upload for real).
+    Takes minutes, so it runs in the background: the answer carries an id for rehearsal_status."""
     post = normalize(db, body)
     acc = account(db, post["account"])
     if acc["status"] != "ok":
         raise Refused(f"account {acc['label']} is not ready ({acc['status']}): press Check on the accounts page first")
-    out = in_home(acc["id"], "rehearse", {"post": post}, timeout=900)
-    store.log(db, actor, "post.rehearse", {"account": acc["id"], "kind": post["kind"], "ok": bool(out.get("ok")),
-                                           "result": str(out.get("result") or out.get("error") or "")[:300]})
-    return {"ok": bool(out.get("ok")), "result": str(out.get("result") or out.get("error") or "")}
+    rid = hashlib.sha256(os.urandom(16)).hexdigest()[:20]
+    _REHEARSALS[rid] = {"state": "running", "account": acc["id"], "kind": post["kind"]}
+    for old in list(_REHEARSALS)[:-50]:
+        _REHEARSALS.pop(old, None)
+
+    def run() -> None:
+        try:
+            out = in_home(acc["id"], "rehearse", {"post": post}, timeout=1500)
+        except Exception as exc:  # noqa: BLE001 - e.g. the browser stayed busy
+            out = {"ok": False, "error": str(exc)}
+        result = str(out.get("result") or out.get("error") or "")
+        _REHEARSALS[rid].update(state="done", ok=bool(out.get("ok")), result=result)
+        log_db = store.connect()
+        try:
+            store.log(log_db, actor, "post.rehearse", {"account": acc["id"], "kind": post["kind"], "ok": bool(out.get("ok")), "result": result[:300]})
+        finally:
+            log_db.close()
+
+    threading.Thread(target=run, daemon=True).start()
+    return {"id": rid, **_REHEARSALS[rid]}
+
+
+def rehearsal_status(rid: str) -> dict:
+    if rid not in _REHEARSALS:
+        raise Refused("no such rehearsal (the publisher restarted, or it is too old): start it again")
+    return {"id": rid, **_REHEARSALS[rid]}
 
 
 def look(db, account_id: str, body: dict, actor: str) -> dict:

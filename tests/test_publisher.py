@@ -415,3 +415,60 @@ def test_no_connect_button_on_a_profile_among_the_sent_invitations_is_pending(mo
     sent = [{"name": "Eva Malá", "profile_url": "https://www.linkedin.com/in/em/"}]
     with pytest.raises(SystemExit, match="not sent: connect_button_not_found"):
         outbox.connect(d, True)
+
+
+def test_video_and_document_rules(db):
+    for net, label, handle in [("linkedin", "Petr Chlup", "petr"), ("facebook", "Petr Chlup", ""), ("twitter", "V4AIR", "v4air")]:
+        acc = core.create_account(db, {"network": net, "label": label, "owner": "petr", "handle": handle,
+                                       "proxy": f"http://u:p@{net}.example:8000"}, "petr")
+        db.execute("UPDATE accounts SET status='ok' WHERE id=?", (acc["id"],))
+    bsky = _bluesky(db)
+    mp4, png, pdf = ({"url": f"https://app/media/x.{e}"} for e in ("mp4", "png", "pdf"))
+    li = {"account": "linkedin-petr-chlup", "kind": "linkedin-post", "text": "Pick your angle\nmore"}
+    # a video goes alone on Bluesky, X and LinkedIn; Facebook mixes photos and videos
+    assert core.preview(db, {"account": bsky["id"], "kind": "bluesky-post", "text": "hi", "media": [mp4]})["post"]["media"]
+    assert core.preview(db, {"account": "twitter-v4air", "kind": "twitter-post", "text": "hi", "media": [mp4]})
+    assert core.preview(db, {"account": "facebook-petr-chlup", "kind": "facebook-post", "text": "hi", "media": [mp4, png]})
+    with pytest.raises(core.Refused, match="goes alone"):
+        core.preview(db, {**li, "media": [mp4, png]})
+    with pytest.raises(core.Refused, match="images only"):
+        core.preview(db, {"account": bsky["id"], "kind": "bluesky-reply", "text": "hi", "target": "https://bsky.app/profile/a/post/1",
+                          "expected_name": "a", "media": [mp4]})
+    # a PDF is a LinkedIn document: alone, with a title (the first line of the text when none is given)
+    doc = core.preview(db, {**li, "media": [pdf]})["post"]
+    assert doc["options"]["document_title"] == "Pick your angle"
+    assert core.preview(db, {**li, "media": [pdf], "options": {"document_title": "Angles"}})["post"]["options"]["document_title"] == "Angles"
+    with pytest.raises(core.Refused, match="no PDF"):
+        core.preview(db, {"account": "facebook-petr-chlup", "kind": "facebook-post", "text": "hi", "media": [pdf]})
+    with pytest.raises(core.Refused, match="goes alone"):
+        core.preview(db, {**li, "media": [pdf, png]})
+    # a first comment is offered on every network's own post, within the network's comment length
+    assert core.preview(db, {**li, "options": {"first_comment": "Apply at v4air.eu"}})["post"]["options"] == {"first_comment": "Apply at v4air.eu"}
+    with pytest.raises(core.Refused, match="first comment is longer than 1250"):
+        core.preview(db, {**li, "options": {"first_comment": "x" * 1300}})
+
+
+def test_rehearsal_runs_the_post_without_sending_and_reports(db, home_calls):
+    acc = _bluesky(db)
+    r = core.rehearse(db, {"account": acc["id"], "kind": "bluesky-post", "text": "hi"}, "petr")
+    for _ in range(50):
+        if core.rehearsal_status(r["id"])["state"] == "done":
+            break
+        time.sleep(0.05)
+    done = core.rehearsal_status(r["id"])
+    assert done["ok"] and done["result"] == "done"
+    assert home_calls[-1][1] == "rehearse" and home_calls[-1][2]["post"]["text"] == "hi"
+    assert not db.execute("SELECT COUNT(*) FROM posts").fetchone()[0]  # nothing was queued
+    with pytest.raises(core.Refused, match="no such rehearsal"):
+        core.rehearsal_status("nope")
+
+
+def test_mp4_size_reads_the_picture_track(tmp_path):
+    import struct
+    from agent_reach import outbox
+    def tkhd(w, h):
+        body = b"tkhd" + bytes(76) + struct.pack(">II", w << 16, h << 16)
+        return struct.pack(">I", len(body) + 4) + body
+    f = tmp_path / "a.mp4"
+    f.write_bytes(b"\x00\x00\x00\x18ftypmp42" + bytes(12) + tkhd(0, 0) + tkhd(1080, 1920))
+    assert outbox.mp4_size(f) == (1080, 1920)

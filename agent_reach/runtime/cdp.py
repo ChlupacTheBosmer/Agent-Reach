@@ -166,7 +166,7 @@ def session(fn, *, page: bool = False, target_id: Optional[str] = None):
         return None
     sock, rest = opened
     with sock:
-        state = {"buf": rest, "id": 0}
+        state = {"buf": rest, "id": 0, "events": []}
 
         def send(method: str, params: Optional[dict] = None):
             state["id"] += 1
@@ -180,8 +180,11 @@ def session(fn, *, page: bool = False, target_id: Optional[str] = None):
                     if "error" in msg:
                         raise CdpError(f"{method}: {(msg['error'] or {}).get('message', msg['error'])}")
                     return msg.get("result")
+                if "method" in msg:  # an event that arrived meanwhile (send.events: e.g. a file chooser opening)
+                    state["events"].append(msg)
             raise CdpError(f"{method}: no answer")
 
+        send.events = state["events"]
         return fn(send)
 
 

@@ -322,31 +322,39 @@ def look(payload: dict) -> dict:
         with tempfile.TemporaryDirectory(dir=str(Path.home())) as tmp:
             for step in payload.get("steps") or []:
                 (name, arg), = step.items()
-                if name == "js":
-                    out.append(tab.js(arg))
-                elif name == "click":
-                    out.append(tab.click(arg))
-                elif name == "upload":
-                    files = _download([{"url": u} for u in arg[1]], Path(tmp))
-                    tab.upload(arg[0], [f["path"] for f in files])
-                    out.append("uploaded")
-                elif name == "type":
-                    tab.type_lines(arg, newline_shift=False)
-                    out.append("typed")
-                elif name == "key":
-                    tab.key(arg)
-                    out.append("key")
-                elif name == "sleep":
-                    time.sleep(float(arg))
-                    out.append("slept")
-                elif name == "shot":
-                    (Path.home() / "looks").mkdir(exist_ok=True)
-                    tab.shot(Path.home() / "looks" / f"{re.sub(r'[^A-Za-z0-9_-]', '', str(arg))}.jpg")
-                    out.append("shot")
+                try:
+                    out.append(_look_step(tab, name, arg, Path(tmp)))
+                except SystemExit as exc:  # one step failing still shows what the others saw
+                    out.append(f"FAILED: {exc}")
         return {"ok": True, "result": out}
     finally:
         tab.failed = False  # a look that stops half way is not a failed post: no failure picture
         tab.close()
+
+
+def _look_step(tab, name: str, arg, tmp: Path):
+    if name == "js":
+        return tab.js(arg)
+    if name == "click":
+        return tab.click(arg)
+    if name == "upload":
+        files = _download([{"url": u} for u in arg[1]], tmp)
+        tab.upload(arg[0], [f["path"] for f in files])
+        return "uploaded"
+    if name == "choose":
+        files = _download([{"url": u} for u in arg[1]], tmp)
+        tab.choose(arg[0], [f["path"] for f in files])
+        return "chosen"
+    if name == "type":
+        tab.type_lines(arg, newline_shift=False)
+    elif name == "key":
+        tab.key(arg)
+    elif name == "sleep":
+        time.sleep(float(arg))
+    elif name == "shot":
+        (Path.home() / "looks").mkdir(exist_ok=True)
+        tab.shot(Path.home() / "looks" / f"{re.sub(r'[^A-Za-z0-9_-]', '', str(arg))}.jpg")
+    return name
 
 
 def main() -> int:

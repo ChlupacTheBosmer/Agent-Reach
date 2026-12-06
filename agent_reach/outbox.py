@@ -173,8 +173,10 @@ class Tab:
             time.sleep(0.08)
         return True
 
-    def upload(self, expression: str, paths: list) -> None:
-        """Put local files into the file input that `expression` returns, as a person picking them would."""
+    def upload(self, expression: str, paths: list, verify: bool = True) -> None:
+        """Put local files into the file input that `expression` returns, as a person picking them would.
+        verify=False for pages that empty the field as soon as they have read it (Facebook, X): the caller then
+        checks that the files show in the editor."""
         def attach(send):  # one connection: the element found by the first command is only valid on it
             oid = ((send("Runtime.evaluate", {"expression": expression}) or {}).get("result") or {}).get("objectId")
             if not oid:
@@ -182,7 +184,7 @@ class Tab:
             send("DOM.setFileInputFiles", {"files": paths, "objectId": oid})
             n = ((send("Runtime.callFunctionOn", {"objectId": oid, "functionDeclaration": "function () { return this.files ? this.files.length : 0; }",
                                                    "returnByValue": True}) or {}).get("result") or {}).get("value")
-            return "" if n == len(paths) else f"the file field took {n} of {len(paths)} files"
+            return "" if n == len(paths) or not verify else f"the file field took {n} of {len(paths)} files"
         try:
             problem = self.cdp.session(attach, target_id=self.id)
         except self.cdp.CdpError as exc:
@@ -198,6 +200,42 @@ class Tab:
         data = (self.cdp.call("Page.captureScreenshot", {"format": "jpeg", "quality": 60}, target_id=self.id) or {}).get("data")
         if data:
             Path(path).write_bytes(base64.b64decode(data))
+
+    def choose(self, expression: str, paths: list) -> None:
+        """Click the button `expression` returns and answer the file chooser it opens with `paths` (for pages that
+        make their file field only at that moment, so there is nothing to attach to beforehand)."""
+        def pick(send):
+            send("Page.enable")
+            send("Page.setInterceptFileChooserDialog", {"enabled": True})
+            try:
+                box = json.loads(((send("Runtime.evaluate", {"returnByValue": True, "expression":
+                    f"JSON.stringify((() => {{ const e = ({expression}); if (!e) return null; e.scrollIntoView({{block: 'center'}}); "
+                    "const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })())"}) or {})
+                    .get("result") or {}).get("value") or "null")
+                if not box:
+                    return "no button that opens the file chooser"
+                for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+                    send("Input.dispatchMouseEvent", {"type": kind, "x": box[0], "y": box[1], "button": "left",
+                                                      "clickCount": 0 if kind == "mouseMoved" else 1})
+                    time.sleep(0.08)
+                for _ in range(20):
+                    opened = next((e for e in send.events if e.get("method") == "Page.fileChooserOpened"), None)
+                    if opened:
+                        send("DOM.setFileInputFiles", {"files": paths, "backendNodeId": opened["params"]["backendNodeId"]})
+                        return ""
+                    time.sleep(0.5)
+                    send("Runtime.evaluate", {"expression": "1"})  # reading an answer also collects waiting events
+                return "the file chooser did not open"
+            finally:
+                send("Page.setInterceptFileChooserDialog", {"enabled": False})
+        try:
+            problem = self.cdp.session(pick, target_id=self.id)
+        except self.cdp.CdpError as exc:
+            problem = str(exc)
+        if problem is None:
+            problem = "the browser did not answer"
+        if problem:
+            raise SystemExit(f"{problem}; nothing was posted")
 
     failed = True  # set to False by a caller that does not want the failure picture
 
@@ -231,7 +269,27 @@ BLOCKING_DIALOG = r"""[...document.querySelectorAll('[role=dialog]')].map(d => d
 EDITOR = f"(({COMPOSER_BOX}) || {{closest: () => null}}).closest('[role=dialog]')"
 PHOTO_BUTTON = f"""[...((({EDITOR}) || document).querySelectorAll('[role=button][aria-label]'))].find(b => /photo|fotk/i.test(b.getAttribute('aria-label')))"""
 DIALOG_FILE = f"""[...((({EDITOR}) || document.createElement('div')).querySelectorAll('input[type=file]'))].find(f => /image/.test(f.accept || 'image'))"""
-EDITOR_IMAGES = f"""[...((({EDITOR}) || document.createElement('div')).querySelectorAll('img'))].filter(i => /^blob:/.test(i.src)).length"""
+#: photos and videos the editor shows as attached (a video is a <video>, a photo a blob: picture)
+EDITOR_IMAGES = f"""(() => {{ const e = ({EDITOR}) || document.createElement('div'); return [...e.querySelectorAll('img')].filter(i => /^blob:/.test(i.src)).length + e.querySelectorAll('video').length; }})()"""
+#: an upload still running on the page (Facebook and LinkedIn finish a video after the editor has closed)
+UPLOADING = r"""[...document.querySelectorAll('[role=progressbar]')].some(p => p.offsetParent !== null)"""
+
+
+def _is_video(m: dict) -> bool:
+    return m["path"].lower().endswith(".mp4")
+
+
+def _finish_upload(tab: "Tab", seconds: float = 900) -> bool:
+    """After Post with a video: keep the page open until its upload bar is gone (closing it earlier loses the video)."""
+    time.sleep(8)
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if not tab.js(UPLOADING):
+            time.sleep(5)
+            if not tab.js(UPLOADING):
+                return True
+        time.sleep(3)
+    return False
 POST_READY = f"(() => {{ const b = {POST_BUTTON}; return !!b && b.getAttribute('aria-disabled') !== 'true'; }})()"
 
 
@@ -297,16 +355,17 @@ def facebook_group_post(d: dict, send: bool) -> str:
         if _norm(d["text"])[:200] not in _norm(typed):
             raise SystemExit("the editor does not contain the approved text; nothing was posted")
         images = [m["path"] for m in d.get("media") or []]
+        video = any(_is_video(m) for m in d.get("media") or [])
         if images:
             if not tab.js(f"!!({DIALOG_FILE})"):
                 tab.click(PHOTO_BUTTON)
             if not tab.wait(DIALOG_FILE, 15):
                 raise SystemExit("the editor has no photo field; nothing was posted")
-            tab.upload(DIALOG_FILE, images)
-            if not tab.wait(f"({EDITOR_IMAGES}) >= {len(images)}", 90):
-                raise SystemExit("the photos did not appear in the editor; nothing was posted")
+            tab.upload(DIALOG_FILE, images, verify=False)  # Facebook empties the field once it has read it
+            if not tab.wait(f"({EDITOR_IMAGES}) >= {len(images)}", 300 if video else 90):
+                raise SystemExit("the photos or videos did not appear in the editor; nothing was posted")
         button = PROFILE_POST_BUTTON if profile else POST_BUTTON
-        if not tab.wait(f"(() => {{ const b = {button}; return !!b && b.getAttribute('aria-disabled') !== 'true'; }})()", 90):
+        if not tab.wait(f"(() => {{ const b = {button}; return !!b && b.getAttribute('aria-disabled') !== 'true'; }})()", 600 if video else 90):
             raise SystemExit("the Post button is missing or stays disabled; nothing was posted")
         audience = _norm(tab.js(AUDIENCE) or "") if profile else ""
         seen = f"; audience: {audience or 'unknown'} (Facebook keeps your last choice)" if profile else ""
@@ -314,14 +373,16 @@ def facebook_group_post(d: dict, send: bool) -> str:
             _discard(tab)
             where = "profile" if profile else "Page" if page else "group"
             return (f"check ok: {where} found, editor opened{' as the author' if page else ''}, text"
-                    f"{' and photos' if images else ''} in, Post button ready{seen}; draft discarded, nothing posted")
+                    f"{' and ' + ('video' if video else 'photos') if images else ''} in, Post button ready{seen}; draft discarded, nothing posted")
         if profile:
             tab.click(PROFILE_POST_BUTTON)
         else:
             tab.js(f"(() => {{ {POST_BUTTON}.click(); return true; }})()")
-        if not tab.wait(f"!({COMPOSER_BOX})", 60):
+        if not tab.wait(f"!({COMPOSER_BOX})", 600 if video else 60):
             raise unknown("the editor did not close after Post")
         time.sleep(3)
+        if video and not _finish_upload(tab):
+            raise unknown("Facebook was still uploading the video after 15 minutes")
         pending = tab.js(r"/čeká na schválení|pending|awaiting approval|schválit/i.test(document.body.innerText)")
         return "posted, waiting for admin approval" if pending else f"posted{seen}"
     finally:
@@ -332,7 +393,7 @@ def _discard(tab: Tab) -> None:
     """Close the editor and throw the draft away, with real clicks (Facebook ignores script clicks here)."""
     tab.click(r"""[...document.querySelectorAll('[role=dialog] [role=button][aria-label]')].find(b => /zavřít|close/i.test(b.getAttribute('aria-label')))""")
     time.sleep(2)
-    tab.click(r"""[...document.querySelectorAll('[role=dialog] [role=button]')].find(b => /^(zahodit|discard|leave|odejít|opustit)/i.test((b.getAttribute('aria-label') || b.innerText || '').trim()))""")
+    tab.click(r"""[...document.querySelectorAll('[role=dialog] [role=button]')].find(b => /^(zahodit|discard|leave|odejít|opustit|odstranit koncept|delete draft)/i.test((b.getAttribute('aria-label') || b.innerText || '').trim()))""")
     time.sleep(1.5)
 
 
@@ -492,6 +553,8 @@ def twitter(d: dict, send: bool) -> str:
             tab.close()
         if f"@{want}" not in me.lower():
             raise SystemExit(f"the browser is not logged in to X as @{want} (it shows {_norm(me)[:60]!r}); refusing")
+    if d["kind"] == "twitter-post" and any(_is_video(m) for m in d.get("media") or []):
+        return _x_compose(d, want, send)
     if not send:
         return f"check ok: X account / target verified for @{want}; nothing posted"
     args = ["reply", d["target"], d["text"]] if d["kind"] == "twitter-reply" else ["post", d["text"]]
@@ -513,6 +576,54 @@ def twitter(d: dict, send: bool) -> str:
             raise unknown(f"X did not confirm the post and it is not on @{want}'s timeline yet ({str(exc)[:80]})") from None
         return f"posted: {url}"
     return "posted: " + json.dumps(out, ensure_ascii=False)[:300]
+
+
+X_BOX = "document.querySelector('[data-testid=tweetTextarea_0]')"
+X_FILE = "document.querySelector('input[data-testid=fileInput]')"
+X_SEND = "document.querySelector('[role=dialog] [data-testid=tweetButton], [data-testid=tweetButton]')"
+X_ATTACHED = "document.querySelectorAll('[data-testid=attachments] video, [data-testid=attachments] img').length"
+#: an information sheet X lays over the composer (e.g. about downloadable videos): closed with its X, nothing chosen
+X_SHEET_CLOSE = "document.querySelector('[data-testid=sheetDialog] [data-testid=app-bar-close]')"
+
+
+def _x_compose(d: dict, want: str, send: bool) -> str:
+    """A post with a video through x.com's own composer (the posting tool takes images only)."""
+    media = [m["path"] for m in d.get("media") or []]
+    tab = Tab("https://x.com/compose/post", "twitter")
+    try:
+        if not tab.wait(X_BOX, 40):
+            raise SystemExit("X's composer did not open (not logged in?); nothing was posted")
+        me = tab.js("(document.querySelector('[data-testid=SideNav_AccountSwitcher_Button]') || {}).innerText || ''") or ""
+        if f"@{want}" not in me.lower():
+            raise SystemExit(f"the browser is not logged in to X as @{want} (it shows {_norm(me)[:60]!r}); refusing")
+        tab.click(X_BOX)
+        time.sleep(1)
+        tab.type_lines(d["text"], newline_shift=False)
+        time.sleep(1.5)
+        typed = tab.js(f"(({X_BOX}) || {{}}).innerText || ''") or ""
+        if _norm(d["text"])[:200] not in _norm(typed):
+            raise SystemExit("X's composer does not contain the approved text; nothing was posted")
+        tab.upload(X_FILE, media, verify=False)  # X empties the field once it has read it
+        if not tab.wait(f"({X_ATTACHED}) >= {len(media)}", 180):
+            raise SystemExit("the video did not appear in X's composer; nothing was posted")
+        time.sleep(2)
+        if tab.js(f"!!({X_SHEET_CLOSE})"):
+            tab.click(X_SHEET_CLOSE)
+            time.sleep(1.5)
+        if not tab.wait(f"(() => {{ const b = {X_SEND}; return !!b && b.getAttribute('aria-disabled') !== 'true'; }})()", 900):
+            raise SystemExit("X's Post button stays disabled (the video is not ready or not accepted); nothing was posted")
+        if not send:  # leaving the composer without saving throws the draft away
+            return f"check ok: logged in as @{want}, text and video in X's composer, Post ready; discarded, nothing posted"
+        tab.click(X_SEND)
+        if not tab.wait(f"!({X_BOX}) || document.querySelector('[data-testid=toast] a[href*=\"/status/\"]')", 300):
+            raise unknown("X's composer did not close after Post")
+        link = tab.js("(document.querySelector('[data-testid=toast] a[href*=\"/status/\"]') || {}).href || ''") or ""
+    finally:
+        tab.close()
+    url = link or _x_find_on_timeline(want, d["text"])
+    if not url:
+        raise unknown(f"X took the post but it is not on @{want}'s timeline yet")
+    return f"posted: {url}"
 
 
 def _x_find_on_timeline(handle: str, text: str) -> str:
@@ -854,6 +965,35 @@ LI_AUTHOR = f"""(() => {{ const name = NAME; let e = ({LI_BOX});
 LI_POST = f"""[...((({LI_DIALOG}) || document.createElement('div')).querySelectorAll('button'))].find(b => /^(post|zveřejnit|publikovat)$/i.test((b.innerText || '').trim()))"""
 
 
+#: the composer's row of content types is folded behind this button; "Document" is a link in that row
+LI_MORE = f"""[...((({LI_DIALOG}) || document.createElement('div')).querySelectorAll('button[aria-label]'))].find(b => /^(expand content types|rozbalit typy obsahu)/i.test(b.getAttribute('aria-label')))"""
+LI_DOCUMENT = r"""[...document.querySelectorAll('a[aria-label], button[aria-label]')].filter(e => e.offsetParent !== null).find(b => /^(document|dokument)$/i.test(b.getAttribute('aria-label')))"""
+LI_CHOOSE = r"""[...document.querySelectorAll('button, label, a')].filter(e => e.offsetParent !== null).find(b => /^(choose file|vybrat soubor|zvolit soubor)$/i.test((b.innerText || '').trim()))"""
+LI_DOC_TITLE = r"""[...document.querySelectorAll('input')].filter(e => e.offsetParent !== null).find(i => /title|název|titul/i.test(i.getAttribute('aria-label') || i.placeholder || ''))"""
+LI_POSTED = r"""/post successful|view post|příspěvek byl úspěšně|zobrazit příspěvek/i.test(document.body.innerText)"""
+
+
+def _li_document(tab: "Tab", path: str, title: str) -> None:
+    """LinkedIn's "Share a document": choose the PDF, give it a title, Done; ends back in the post editor."""
+    tab.click(LI_MORE)
+    time.sleep(2)
+    if not tab.click(LI_DOCUMENT):
+        raise SystemExit("LinkedIn's editor offers no Document here; nothing was posted")
+    if not tab.wait(LI_CHOOSE, 20):
+        raise SystemExit("LinkedIn's 'Share a document' step did not open; nothing was posted")
+    tab.choose(LI_CHOOSE, [path])
+    if not tab.wait(LI_DOC_TITLE, 180):
+        raise SystemExit("LinkedIn did not take the document (no title field appeared); nothing was posted")
+    tab.click(LI_DOC_TITLE)
+    time.sleep(0.5)
+    tab.cdp.call("Input.insertText", {"text": title}, target_id=tab.id)
+    time.sleep(1)
+    if _norm(tab.js(f"(({LI_DOC_TITLE}) || {{}}).value || ''") or "") != _norm(title):
+        raise SystemExit("the document's title field does not hold the title; nothing was posted")
+    if not tab.wait(LI_NEXT, 120) or not tab.click(LI_NEXT):
+        raise SystemExit("no Done button after the document's title; nothing was posted")
+
+
 def linkedin_post(d: dict, send: bool) -> str:
     page = d["kind"] == "linkedin-page-post"
     url = d["target"].rstrip("/") + "/admin/dashboard/" if page else "https://www.linkedin.com/feed/"
@@ -890,13 +1030,20 @@ def linkedin_post(d: dict, send: bool) -> str:
                 break
         else:
             raise SystemExit(f"the editor does not contain the approved text (it shows {_norm(typed)[:60]!r}); nothing was posted")
-        if images:
+        video = any(_is_video(m) for m in d.get("media") or [])
+        document = images and images[0].lower().endswith(".pdf")
+        if document:
+            _li_document(tab, images[0], (d.get("options") or {}).get("document_title") or "Document")
+            if not tab.wait(LI_BOX, 60):
+                raise SystemExit("LinkedIn's editor did not come back after the document; nothing was posted")
+        elif images:
             tab.click(LI_MEDIA)
             if not tab.wait(LI_FILE, 15):
                 raise SystemExit("no photo field in LinkedIn's editor; nothing was posted")
             tab.upload(LI_FILE, images)
             time.sleep(5)
-            for _ in range(2):  # LinkedIn shows a media step ("Next"/"Done") before returning to the text
+            end = time.monotonic() + (600 if video else 60)  # the media step's Next waits for a video to load
+            while time.monotonic() < end:
                 if tab.js(f"!!({LI_BOX})") and not tab.js(f"!!({LI_NEXT})"):
                     break
                 tab.click(LI_NEXT)
@@ -907,7 +1054,7 @@ def linkedin_post(d: dict, send: bool) -> str:
             typed = tab.js(f"(() => {{ const x = {LI_BOX}; return x ? x.innerText : ''; }})()") or ""
             if _norm(d["text"])[:200] not in _norm(typed):
                 raise SystemExit(f"LinkedIn dropped the text while adding the photos (it shows {_norm(typed)[:60]!r}); nothing was posted")
-        if not tab.wait(f"(() => {{ const b = {LI_POST}; return !!b && !b.disabled; }})()", 60):
+        if not tab.wait(f"(() => {{ const b = {LI_POST}; return !!b && !b.disabled; }})()", 600 if video else 60):
             raise SystemExit("the Post button is missing or disabled; nothing was posted")
         if not send:  # empty the editor first, so LinkedIn has no draft to keep
             tab.js(f"(() => {{ const x = {LI_BOX}; x.focus(); document.execCommand('selectAll'); document.execCommand('delete'); return true; }})()")
@@ -915,10 +1062,14 @@ def linkedin_post(d: dict, send: bool) -> str:
             tab.key("Escape")
             time.sleep(1)
             tab.click(r"""[...document.querySelectorAll('[role=alertdialog] button, [role=dialog] button, button')].find(b => /^(discard|zahodit|zrušit)$/i.test((b.innerText || '').trim()))""")
-            return f"check ok: editor opened as {d['expected_name']}, text{' and photos' if images else ''} in, Post ready; discarded, nothing posted"
+            what = " and document" if document else " and video" if video else " and photos" if images else ""
+            return f"check ok: editor opened as {d['expected_name']}, text{what} in, Post ready; discarded, nothing posted"
         tab.click(LI_POST)
-        if not tab.wait(f"!({LI_BOX})", 60):
+        if not tab.wait(f"!({LI_BOX})", 120):
             raise unknown("LinkedIn's editor did not close after Post")
+        if video:  # LinkedIn uploads the video after the editor closes; leaving the page earlier loses it
+            if not tab.wait(LI_POSTED, 900):
+                raise unknown("LinkedIn did not say the video post went up within 15 minutes")
         return "posted"
     finally:
         tab.close()
@@ -975,9 +1126,91 @@ def comment_reply(d: dict, send: bool) -> str:
         tab.close()
 
 
+#: of the elements `ELS`, the first one that sits in a block showing `snippet` (the post it belongs to)
+IN_POST = r"""((els, snippet) => els.find(e => { if (!snippet) return true;
+  for (let i = 0, p = e; i < 16 && p; i++, p = p.parentElement) {
+    const t = (p.innerText || '').replace(/\s+/g, ' ').toLowerCase();
+    if (t.length > 9000) return false;
+    if (t.includes(snippet)) return true; }
+  return false; }))"""
+FB_COMMENT_BOXES = r"""[...document.querySelectorAll('[role=main] [role=textbox][contenteditable=true]')].filter(e => e.offsetParent !== null && /koment|comment/i.test(e.getAttribute('aria-label') || e.getAttribute('aria-placeholder') || ''))"""
+LI_COMMENT_BUTTONS = r"""[...document.querySelectorAll('main button, [role=main] button')].filter(e => e.offsetParent !== null && /^(comment|komentovat|okomentovat|komentář)$/i.test((e.getAttribute('aria-label') || e.innerText || '').trim()))"""
+LI_COMMENT_SEND = r"""(() => { let p = document.activeElement; for (let i = 0; i < 8 && p; i++, p = p.parentElement) { const b = [...p.querySelectorAll('button')].find(x => x.offsetParent !== null && !x.disabled && /^(comment|komentovat|okomentovat|post|zveřejnit|přidat komentář)$/i.test((x.innerText || '').trim())); if (b) return b; } return null; })()"""
+IG_GRID = r"""[...document.querySelectorAll('main a[href*="/p/"], main a[href*="/reel/"]')].filter(a => !a.querySelector('svg[aria-label*="ipnut"], svg[aria-label*="inned"]')).map(a => a.href)"""
+IG_COMMENT = r"""[...document.querySelectorAll('textarea')].find(t => /koment|comment/i.test(t.getAttribute('aria-label') || t.placeholder || ''))"""
+
+
+def _typed(tab: "Tab") -> str:
+    return tab.js(f"(() => {{ const x = {FOCUSED_BOX}; return x ? (x.innerText || x.value || '') : ''; }})()") or ""
+
+
 def own_comment(post: dict, text: str, send: bool) -> str:
-    """The first comment under the account's own newest post (Instagram, Facebook, LinkedIn)."""
-    raise SystemExit("first comments on this network are not built yet")
+    """The first comment under the account's own newest post (Instagram, Facebook, LinkedIn). When sending, the post
+    must show the text that was just posted, so the comment can never land under an older post; a check (send=False)
+    opens the comment box of the newest post and leaves it empty."""
+    site = post["kind"].split("-")[0]
+    snippet = _norm(post["text"])[:60].lower() if send else ""
+    if post["kind"] == "linkedin-page-post":
+        raise SystemExit("first comments on a LinkedIn company page are not built yet (LinkedIn may post them as the person)")
+    url = post["target"].rstrip("/") + "/recent-activity/all/" if site == "linkedin" else post["target"]
+    tab = Tab(url, site)
+    try:
+        for attempt in range(10 if send else 1):  # a video shows on the page only after the network has processed it
+            if attempt:
+                time.sleep(30)
+                tab.js("location.reload() || true")
+            tab.wait("document.readyState === 'complete'", 30)
+            time.sleep(6)
+            if site == "instagram":
+                links = (tab.js(IG_GRID) or [])[:1]
+                if not links:
+                    continue
+                tab.js(f"location.href = {json.dumps(links[0])}")
+                if not tab.wait(IG_COMMENT, 30):
+                    continue
+                caption = _norm(tab.js("(document.querySelector('h1') || document.querySelector('article') || {}).innerText || ''") or "").lower()
+                if snippet and snippet not in caption:
+                    tab.js(f"location.href = {json.dumps(url)}")
+                    continue
+                box = IG_COMMENT
+            elif site == "facebook":
+                tab.js("window.scrollBy(0, 700) || true")
+                time.sleep(3)
+                box = f"({IN_POST})({FB_COMMENT_BOXES}, {json.dumps(snippet)})"
+            else:
+                box = f"({IN_POST})({LI_COMMENT_BUTTONS}, {json.dumps(snippet)})"
+            if tab.js(f"!!({box})"):
+                break
+        else:
+            raise SystemExit("the new post is not on the account's page yet" if send else "no post with a comment box on the account's page")
+        if site == "facebook":  # the box names who comments ("Comment as <name>"): the Page or the person, as expected
+            label = _norm(tab.js(f"(({box}) || {{getAttribute: () => ''}}).getAttribute('aria-label') || ''") or "").lower()
+            if _norm(post["expected_name"]).lower() not in label:
+                raise SystemExit(f"Facebook's comment box says {label[:60]!r}, not {post['expected_name']!r}; refusing")
+        tab.click(box)
+        if not tab.wait(FOCUSED_BOX, 15):
+            raise SystemExit("the comment box did not open")
+        if site == "facebook" and not send:  # Facebook's box cannot be emptied by script, so a check types nothing
+            return "check ok: the newest post's comment box opens; nothing typed"
+        tab.type_lines(text, newline_shift=True)
+        time.sleep(1.5)
+        if _norm(text)[:200] not in _norm(_typed(tab)):
+            raise SystemExit("the comment box does not contain the approved text")
+        if not send:
+            tab.js(f"(() => {{ const x = {FOCUSED_BOX}; if (!x) return true; if (x.isContentEditable) {{ document.execCommand('selectAll'); document.execCommand('delete'); }} "
+                   "else { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(x, ''); x.dispatchEvent(new Event('input', {bubbles: true})); } return true; })()")
+            return "check ok: the newest post's comment box opened, text typed and cleared; nothing posted"
+        if site == "facebook":
+            tab.key("Enter")
+        elif not tab.click(SUBMIT["instagram"] if site == "instagram" else LI_COMMENT_SEND):
+            raise SystemExit("no enabled button to send the comment")
+        time.sleep(5)
+        if _norm(_typed(tab)):
+            raise unknown("the comment is still in its box after sending")
+        return "posted"
+    finally:
+        tab.failed = False  # the post itself is out; a failed comment must not look like a failed post
+        tab.close()
 
 
 SENDERS = {"facebook-group-post": facebook_group_post, "linkedin-post": linkedin_post, "linkedin-page-post": linkedin_post, "facebook-page-post": facebook_group_post, "facebook-post": facebook_group_post,

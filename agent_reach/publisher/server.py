@@ -80,6 +80,7 @@ ROUTES = [
     ("POST", r"/v1/posts/query", lambda db, b, a, m: insights.posts_query(db, b)),
     ("POST", r"/v1/preview", lambda db, b, a, m: core.preview(db, b)),
     ("POST", r"/v1/rehearse", lambda db, b, a, m: core.rehearse(db, b, a)),
+    ("GET", r"/v1/rehearse/(\w+)", lambda db, b, a, m: core.rehearsal_status(m[1])),
     ("POST", r"/v1/accounts/([\w-]+)/look", lambda db, b, a, m: core.look(db, m[1], b, a)),
     ("POST", r"/v1/posts", lambda db, b, a, m: core.enqueue(db, b, a)),
     ("GET", r"/v1/posts/(\d+)", lambda db, b, a, m: core.get_post(db, int(m[1]))),
