@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 CONFIG_KEYS = ("proxy", "browser_locale", "browser_timezone", "browser_platform", "bluesky_handle", "bluesky_app_password")
-MAX_MEDIA = 25 * 1024 * 1024  # the app's media store keeps at most 25 MB per file
+MAX_MEDIA = 1024 * 1024 * 1024  # the app stores videos and documents as files, up to 1 GB
 
 
 def configure(payload: dict) -> dict:
@@ -167,18 +167,23 @@ def check(_payload: dict) -> dict:
     return {"ok": False, "error": f"no check for {net}"}
 
 
+EXT = {"image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "video/mp4": ".mp4", "application/pdf": ".pdf"}
+
+
 def _download(media: list, folder: Path) -> list:
     out = []
     for i, m in enumerate(media):
         req = urllib.request.Request(m["url"], headers={"User-Agent": "v4air-publisher"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            data = r.read(MAX_MEDIA + 1)
+        with urllib.request.urlopen(req, timeout=120) as r:
             mime = r.headers.get_content_type()
-        if len(data) > MAX_MEDIA:
-            raise SystemExit(f"media {i + 1} is over 25 MB")
-        ext = {"image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "video/mp4": ".mp4"}.get(mime, ".jpg")
-        path = folder / f"media-{i + 1}{ext}"
-        path.write_bytes(data)
+            path = folder / f"media-{i + 1}{EXT.get(mime, '.jpg')}"
+            size = 0
+            with open(path, "wb") as f:  # straight to disk: a video never sits in memory
+                while chunk := r.read(1 << 20):
+                    size += len(chunk)
+                    if size > MAX_MEDIA:
+                        raise SystemExit(f"media {i + 1} is over 1 GB")
+                    f.write(chunk)
         out.append({"path": str(path), "alt": m.get("alt") or "", "mime": mime})
     return out
 
@@ -251,26 +256,32 @@ def collect(payload: dict) -> dict:
     return c.run(payload)
 
 
-def _first_comment(post: dict, result: str) -> str:
-    """Bluesky / X: the first comment is a reply to our own post, sent right after it."""
+def _first_comment(post: dict, result: str, send: bool = True) -> str:
+    """The first comment under our own new post. Bluesky / X: a reply to the post's link. Instagram, Facebook,
+    LinkedIn: the newest post on the account's own page, which must show the text just posted."""
     from agent_reach import outbox
-    url = result.split("posted: ", 1)[1].split()[0] if "posted: " in result else ""
-    if post["kind"] == "twitter-post":
-        import re
-        m = re.search(r"https://(?:x|twitter)\.com/[^\s\"']+/status/\d+", result)
-        url = m.group(0) if m else ""
-    if not url.startswith("https://"):
-        return " (first comment not sent: the post's link is unknown)"
-    kind = "bluesky-reply" if post["kind"] == "bluesky-post" else "twitter-reply"
-    d = {"kind": kind, "target": url, "expected_name": post["expected_name"], "text": post["options"]["first_comment"],
-         "media": [], "status": "approved", "created": "", "result": ""}
+    text = post["options"]["first_comment"]
+    site = post["kind"].split("-")[0]
     try:
+        if site in ("instagram", "facebook", "linkedin"):
+            return " + first comment " + outbox.own_comment(post, text, send)
+        url = result.split("posted: ", 1)[1].split()[0] if "posted: " in result else ""
+        if site == "twitter":
+            m = re.search(r"https://(?:x|twitter)\.com/[^\s\"']+/status/\d+", result)
+            url = m.group(0) if m else ""
+        if not send:
+            return " + first comment (rehearsed on the networks' side only when the post is real)"
+        if not url.startswith("https://"):
+            return " (first comment not sent: the post's link is unknown)"
+        kind = "bluesky-reply" if site == "bluesky" else "twitter-reply"
+        d = {"kind": kind, "target": url, "expected_name": post["expected_name"], "text": text,
+             "media": [], "status": "approved", "created": "", "result": ""}
         return " + first comment " + outbox.SENDERS[kind](d, True)
     except SystemExit as exc:
         return f" (first comment failed: {exc})"
 
 
-def publish(payload: dict) -> dict:
+def publish(payload: dict, send: bool = True) -> dict:
     from agent_reach import outbox
     from agent_reach.runtime import pacing
     post = payload["post"]
@@ -286,11 +297,56 @@ def publish(payload: dict) -> dict:
     pacing.LIMITS.setdefault(site, (gap, extra, cap))
     with tempfile.TemporaryDirectory(dir=str(Path.home())) as tmp:
         d["media"] = _download(post.get("media") or [], Path(tmp))
-        pacing.before(site)  # this account's write budget: a few a day, never a burst
-        result = outbox.SENDERS[post["kind"]](d, True)
-        if (post.get("options") or {}).get("first_comment") and post["kind"] in ("bluesky-post", "twitter-post"):
-            result += _first_comment(post, result)
+        if send:
+            pacing.before(site)  # this account's write budget: a few a day, never a burst
+        result = outbox.SENDERS[post["kind"]](d, send)
+        if (post.get("options") or {}).get("first_comment"):
+            result += _first_comment(post, result, send)
         return {"ok": True, "result": result}
+
+
+def rehearse(payload: dict) -> dict:
+    """The same steps as publish, stopping before the button that sends: the draft is thrown away."""
+    return publish(payload, send=False)
+
+
+def look(payload: dict) -> dict:
+    """Developer tool (PUBLISHER_DEV=1 on the server): open a page in the account's browser and run steps:
+    {"js": expr} | {"click": expr} | {"upload": [expr, [urls]]} | {"type": text} | {"key": name} | {"sleep": s} |
+    {"shot": name}. Results come back in order; screenshots land in ~/looks/<name>.jpg."""
+    from agent_reach import outbox
+    url = str(payload.get("url") or "")
+    tab = outbox.Tab(url, network().replace("page", ""))
+    out = []
+    try:
+        with tempfile.TemporaryDirectory(dir=str(Path.home())) as tmp:
+            for step in payload.get("steps") or []:
+                (name, arg), = step.items()
+                if name == "js":
+                    out.append(tab.js(arg))
+                elif name == "click":
+                    out.append(tab.click(arg))
+                elif name == "upload":
+                    files = _download([{"url": u} for u in arg[1]], Path(tmp))
+                    tab.upload(arg[0], [f["path"] for f in files])
+                    out.append("uploaded")
+                elif name == "type":
+                    tab.type_lines(arg, newline_shift=False)
+                    out.append("typed")
+                elif name == "key":
+                    tab.key(arg)
+                    out.append("key")
+                elif name == "sleep":
+                    time.sleep(float(arg))
+                    out.append("slept")
+                elif name == "shot":
+                    (Path.home() / "looks").mkdir(exist_ok=True)
+                    tab.shot(Path.home() / "looks" / f"{re.sub(r'[^A-Za-z0-9_-]', '', str(arg))}.jpg")
+                    out.append("shot")
+        return {"ok": True, "result": out}
+    finally:
+        tab.failed = False  # a look that stops half way is not a failed post: no failure picture
+        tab.close()
 
 
 def main() -> int:
@@ -298,8 +354,9 @@ def main() -> int:
     payload = json.loads(sys.stdin.read() or "{}")
     step = {"configure": configure, "check": check, "publish": publish, "groups": groups,
             "open": open_view, "close": close_browser, "collect": collect,
-            "people": people, "connections": connections, "page_look": page_look}.get(command)
-    browser_step = network() not in ("bluesky", "") and command in ("check", "publish", "groups", "collect", "people", "connections", "page_look")
+            "people": people, "connections": connections, "page_look": page_look,
+            "rehearse": rehearse, "look": look}.get(command)
+    browser_step = network() not in ("bluesky", "") and command in ("check", "publish", "groups", "collect", "people", "connections", "page_look", "rehearse", "look")
     try:
         if network() not in ("bluesky", ""):
             setup_home()

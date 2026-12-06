@@ -16,34 +16,38 @@ from . import store
 
 #: What each network can do through the publisher. `target`: own = the account itself, else what the user picks.
 NETWORKS = {
+    # media: what a post takes ("image" when absent). A video stands alone unless "mix" (several files, photos and
+    # videos together). "document" = one PDF shown as swipeable pages (LinkedIn). images = the most files in one post.
     "bluesky": {"route": "api", "kinds": {
-        "bluesky-post": {"text": 300, "images": 4, "target": "own", "options": ["first_comment"]},
+        "bluesky-post": {"text": 300, "images": 4, "target": "own", "media": "image or video", "options": ["first_comment"]},
         "bluesky-reply": {"text": 300, "images": 4, "target": "post"},
         "bluesky-message": {"text": 1000, "images": 0, "target": "person"}}},
     "twitter": {"route": "browser", "kinds": {
-        "twitter-post": {"text": 280, "images": 4, "target": "own", "options": ["first_comment"]},
+        "twitter-post": {"text": 280, "images": 4, "target": "own", "media": "image or video", "options": ["first_comment"]},
         "twitter-reply": {"text": 280, "images": 1, "target": "post"}}},
     "facebook": {"route": "browser", "kinds": {
-        "facebook-post": {"text": 5000, "images": 10, "target": "own", "media": "image"},
-        "facebook-group-post": {"text": 5000, "images": 10, "target": "group", "media": "image"},
+        "facebook-post": {"text": 5000, "images": 10, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment"]},
+        "facebook-group-post": {"text": 5000, "images": 10, "target": "group", "media": "image or video", "mix": True},
         "facebook-comment-reply": {"text": 2000, "images": 0, "target": "comment"},
         "facebook-message": {"text": 2000, "images": 0, "target": "person"}}},
     "facebookpage": {"route": "browser", "kinds": {
-        "facebook-page-post": {"text": 5000, "images": 10, "target": "own", "media": "image"},
+        "facebook-page-post": {"text": 5000, "images": 10, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment"]},
         "facebook-comment-reply": {"text": 2000, "images": 0, "target": "comment"}}},
     "instagram": {"route": "browser", "kinds": {
-        "instagram-post": {"text": 2200, "images": 10, "min_media": 1, "target": "own", "media": "image or video"},
-        "instagram-reel": {"text": 2200, "images": 1, "min_media": 1, "target": "own", "media": "video"},
+        "instagram-post": {"text": 2200, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment"]},
+        "instagram-reel": {"text": 2200, "images": 1, "min_media": 1, "target": "own", "media": "video", "options": ["first_comment"]},
         "instagram-comment-reply": {"text": 2200, "images": 0, "target": "comment"}}},
     "linkedinpage": {"route": "browser", "kinds": {
-        "linkedin-page-post": {"text": 3000, "images": 9, "target": "own", "media": "image"},
+        "linkedin-page-post": {"text": 3000, "images": 9, "target": "own", "media": "image, video or document", "options": ["first_comment", "document_title"]},
         "linkedin-comment-reply": {"text": 1250, "images": 0, "target": "comment"}}},
     "linkedin": {"route": "browser", "kinds": {
-        "linkedin-post": {"text": 3000, "images": 9, "target": "own", "media": "image"},
+        "linkedin-post": {"text": 3000, "images": 9, "target": "own", "media": "image, video or document", "options": ["first_comment", "document_title"]},
         "linkedin-comment-reply": {"text": 1250, "images": 0, "target": "comment"},
         "linkedin-message": {"text": 2000, "images": 0, "target": "thread"},
         "linkedin-connect": {"text": 300, "images": 0, "target": "person", "text_optional": True}}},
 }
+#: the length limit of a first comment, where it is not the post's own
+COMMENT_LIMIT = {"instagram": 2200, "facebook": 2000, "facebookpage": 2000, "linkedin": 1250, "linkedinpage": 1250}
 OWN_URL = {"bluesky": "https://bsky.app/profile/{h}", "twitter": "https://x.com/{h}", "facebook": "https://www.facebook.com/me",
            "facebookpage": "https://www.facebook.com/{h}", "instagram": "https://www.instagram.com/{h}/",
            "linkedin": "https://www.linkedin.com/in/{h}/", "linkedinpage": "https://www.linkedin.com/company/{h}/"}
@@ -286,11 +290,18 @@ def normalize(db, body: dict) -> dict:
         raise Refused(f"{kind} takes at most {spec['images']} media files")
     if len(media) < spec.get("min_media", 0):
         raise Refused(f"{kind} needs at least {spec['min_media']} media file(s)")
-    video = [m for m in media if m["url"].lower().split("?")[0].endswith(".mp4")]
-    if spec.get("media") == "video" and len(video) != len(media):
+    ext = lambda m: m["url"].lower().split("?")[0].rsplit(".", 1)[-1]  # noqa: E731
+    video = [m for m in media if ext(m) == "mp4"]
+    docs = [m for m in media if ext(m) == "pdf"]
+    takes = spec.get("media", "image")
+    if takes == "video" and len(video) != len(media):
         raise Refused(f"{kind} needs an MP4 video")
-    if spec.get("media", "image") == "image" and video:
+    if video and "video" not in takes:
         raise Refused(f"{kind} takes images only")
+    if docs and "document" not in takes:
+        raise Refused(f"{kind} takes no PDF documents")
+    if (video or docs) and len(media) > 1 and not (spec.get("mix") and not docs):
+        raise Refused(f"{kind}: a {'document' if docs else 'video'} goes alone, without other files")
     if acc["network"] == "instagram":
         for i, m in enumerate(body.get("media") or []):
             w, h = m.get("width"), m.get("height")
@@ -310,8 +321,13 @@ def normalize(db, body: dict) -> dict:
             raise Refused(f"{kind} needs a target ({spec['target']}) and the exact name the page shows")
     allowed = set(spec.get("options", []))
     options = {k: str(v).strip() for k, v in (body.get("options") or {}).items() if k in allowed and str(v).strip()}
-    if options.get("first_comment") and len(options["first_comment"]) > spec["text"]:
-        raise Refused(f"the first comment is longer than {spec['text']} characters")
+    limit = COMMENT_LIMIT.get(acc["network"], spec["text"])
+    if options.get("first_comment") and len(options["first_comment"]) > limit:
+        raise Refused(f"the first comment is longer than {limit} characters")
+    if docs and not options.get("document_title"):
+        options["document_title"] = (text.splitlines() or ["Document"])[0][:58]  # LinkedIn asks for a title
+    if not docs:
+        options.pop("document_title", None)
     post = {"account": acc["id"], "kind": kind, "target": target, "expected_name": expected, "text": text,
             "media": media, "options": options}
     from agent_reach import outbox
@@ -328,6 +344,30 @@ def preview(db, body: dict) -> dict:
     acc = account(db, post["account"])
     warnings = [] if acc["status"] == "ok" else [f"account status is {acc['status']}; run Check first"]
     return {"post": post, "hash": digest(post), "warnings": warnings}
+
+
+def rehearse(db, body: dict, actor: str) -> dict:
+    """Walk a post through the network's own screens up to the Post button, then throw it away: nothing goes out.
+    Says whether today's screens still match what the sender expects (and tries the file upload for real)."""
+    post = normalize(db, body)
+    acc = account(db, post["account"])
+    if acc["status"] != "ok":
+        raise Refused(f"account {acc['label']} is not ready ({acc['status']}): press Check on the accounts page first")
+    out = in_home(acc["id"], "rehearse", {"post": post}, timeout=900)
+    store.log(db, actor, "post.rehearse", {"account": acc["id"], "kind": post["kind"], "ok": bool(out.get("ok")),
+                                           "result": str(out.get("result") or out.get("error") or "")[:300]})
+    return {"ok": bool(out.get("ok")), "result": str(out.get("result") or out.get("error") or "")}
+
+
+def look(db, account_id: str, body: dict, actor: str) -> dict:
+    """Developer's eyes for building a sender (only with PUBLISHER_DEV=1): open a page of the account's network and
+    run the given steps. Not reachable from the app."""
+    if os.environ.get("PUBLISHER_DEV") != "1":
+        raise Refused("the look tool is switched off (PUBLISHER_DEV)")
+    acc = account(db, account_id)
+    out = in_home(account_id, "look", body, timeout=600)
+    store.log(db, actor, "dev.look", {"account": acc["id"], "url": str(body.get("url"))[:200], "ok": bool(out.get("ok"))})
+    return out
 
 
 def enqueue(db, body: dict, actor: str) -> dict:

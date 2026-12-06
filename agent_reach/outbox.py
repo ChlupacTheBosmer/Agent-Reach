@@ -25,6 +25,7 @@ Drafts live in ~/.agent-reach/outbox/<id>.md (header, a line '---', then the tex
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -198,7 +199,12 @@ class Tab:
         if data:
             Path(path).write_bytes(base64.b64decode(data))
 
+    failed = True  # set to False by a caller that does not want the failure picture
+
     def close(self) -> None:
+        if self.failed and sys.exc_info()[0] is not None:  # a step stopped the flow: keep what the page showed
+            with contextlib.suppress(Exception):
+                self.shot(Path.home() / "last-failure.jpg")
         self.cdp.call("Target.closeTarget", {"targetId": self.id})
         self.cdp._TIMEOUT = self.old
         from agent_reach.runtime import browser
@@ -530,16 +536,17 @@ def _x_find_on_timeline(handle: str, text: str) -> str:
 # ── Bluesky (official AT Protocol API with an app password) ──
 
 def _bsky(method: str, path: str, body=None, token: str = "", proxy: str = "", base: str = "https://bsky.social",
-          raw: bytes = None, mime: str = "application/json"):
+          raw=None, mime: str = "application/json", timeout: float = 60, length: int = 0):
     import urllib.error
     import urllib.request
     data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
     req = urllib.request.Request(f"{base}/xrpc/{path}", method=method, data=data,
                                  headers={"Content-Type": mime, "User-Agent": "agent-reach-outbox",
                                           **({"Authorization": f"Bearer {token}"} if token else {}),
+                                          **({"Content-Length": str(length)} if length else {}),
                                           **({"atproto-proxy": proxy} if proxy else {})})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as exc:
         raise SystemExit(f"Bluesky {path}: HTTP {exc.code} {exc.read()[:200]!r}") from None
@@ -585,6 +592,64 @@ def _facets(text: str, resolve=None) -> list:
     return out
 
 
+VIDEO_HOST = "https://video.bsky.app"
+
+
+def mp4_size(path) -> tuple:
+    """(width, height) of an MP4's picture, read from its track header; (0, 0) when not found."""
+    import mmap
+    import struct
+    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+        at = 0
+        while (at := mm.find(b"tkhd", at + 1)) > 3:
+            size = struct.unpack(">I", mm[at - 4:at])[0]
+            end = at - 4 + size
+            if 84 <= size <= 104 and end <= len(mm):
+                w, h = (v >> 16 for v in struct.unpack(">II", mm[end - 8:end]))
+                if w and h:  # the sound track's header carries 0 x 0
+                    return w, h
+    return 0, 0
+
+
+def _bsky_video_token(sess: dict, token: str, lxm: str, aud: str = "") -> str:
+    """A short-lived token for Bluesky's video service, issued by the account's own server."""
+    pds = next((x.get("serviceEndpoint", "") for x in (sess.get("didDoc") or {}).get("service", [])
+                if x.get("type") == "AtprotoPersonalDataServer"), "") or "https://bsky.social"
+    aud = aud or "did:web:" + pds.split("://", 1)[-1].strip("/")
+    return _bsky("GET", f"com.atproto.server.getServiceAuth?aud={aud}&lxm={lxm}&exp={int(time.time()) + 1500}",
+                 token=token, base=pds)["token"]
+
+
+def _bsky_video(sess: dict, token: str, m: dict, send: bool):
+    """Upload one MP4 to Bluesky's video service and wait until it is processed; returns the embed (None on a check)."""
+    path = Path(m["path"])
+    size = path.stat().st_size
+    if size > 100_000_000:
+        raise SystemExit(f"the video is {size // 1_000_000} MB; Bluesky takes at most 100 MB (and 3 minutes)")
+    limits = _bsky("GET", "app.bsky.video.getUploadLimits", base=VIDEO_HOST,
+                   token=_bsky_video_token(sess, token, "app.bsky.video.getUploadLimits", "did:web:video.bsky.app"))
+    if not limits.get("canUpload"):
+        raise SystemExit(f"Bluesky does not let this account upload video now ({limits.get('message') or 'no reason given'}); nothing was posted")
+    if not send:
+        return None
+    with open(path, "rb") as f:
+        up = _bsky("POST", f"app.bsky.video.uploadVideo?did={sess['did']}&name={path.name}", base=VIDEO_HOST, raw=f,
+                   mime="video/mp4", timeout=900, length=size,
+                   token=_bsky_video_token(sess, token, "com.atproto.repo.uploadBlob"))
+    job = up.get("jobStatus") or up
+    end = time.monotonic() + 900
+    while not job.get("blob"):
+        if job.get("state") == "JOB_STATE_FAILED" or time.monotonic() > end:
+            raise SystemExit(f"Bluesky could not process the video ({job.get('error') or job.get('message') or job.get('state')}); nothing was posted")
+        time.sleep(4)
+        job = _bsky("GET", f"app.bsky.video.getJobStatus?jobId={job['jobId']}", base=VIDEO_HOST)["jobStatus"]
+    embed = {"$type": "app.bsky.embed.video", "video": job["blob"], "alt": m.get("alt") or ""}
+    w, h = mp4_size(path)
+    if w and h:
+        embed["aspectRatio"] = {"width": w, "height": h}
+    return embed
+
+
 def bluesky(d: dict, send: bool) -> str:
     from agent_reach.channels.bluesky import bsky_uri
     from agent_reach.runtime import pacing
@@ -623,14 +688,21 @@ def bluesky(d: dict, send: bool) -> str:
               "facets": _facets(d["text"])}}, token=token, proxy=chat)
         return f"sent to @{prof['handle']}"
     media = d.get("media") or []
+    video = [m for m in media if m["path"].lower().endswith(".mp4")]
+    if video and len(media) > 1:
+        raise SystemExit("a Bluesky post takes one video or up to 4 images, not both")
     if len(media) > 4:
         raise SystemExit("Bluesky takes at most 4 images per post")
     for m in media:
-        if Path(m["path"]).stat().st_size > 1_000_000:
+        if not video and Path(m["path"]).stat().st_size > 1_000_000:
             raise SystemExit(f"{Path(m['path']).name} is over Bluesky's 1 MB image limit; resize it first")
+    if video:
+        embed = _bsky_video(sess, token, video[0], send)
+        if embed:
+            record["embed"] = embed
     if not send:
-        return f"check ok: logged in as @{me}; target verified; nothing posted"
-    if media:
+        return f"check ok: logged in as @{me}; target verified{'; Bluesky accepts a video from this account' if video else ''}; nothing posted"
+    if media and not video:
         images = []
         for m in media:
             blob = _bsky("POST", "com.atproto.repo.uploadBlob", token=token, raw=Path(m["path"]).read_bytes(),
@@ -901,6 +973,11 @@ def comment_reply(d: dict, send: bool) -> str:
         return "posted"
     finally:
         tab.close()
+
+
+def own_comment(post: dict, text: str, send: bool) -> str:
+    """The first comment under the account's own newest post (Instagram, Facebook, LinkedIn)."""
+    raise SystemExit("first comments on this network are not built yet")
 
 
 SENDERS = {"facebook-group-post": facebook_group_post, "linkedin-post": linkedin_post, "linkedin-page-post": linkedin_post, "facebook-page-post": facebook_group_post, "facebook-post": facebook_group_post,
