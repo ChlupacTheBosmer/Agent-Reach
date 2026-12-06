@@ -737,8 +737,14 @@ def _bsky_video(sess: dict, token: str, m: dict, send: bool):
     size = path.stat().st_size
     if size > 100_000_000:
         raise SystemExit(f"the video is {size // 1_000_000} MB; Bluesky takes at most 100 MB (and 3 minutes)")
-    limits = _bsky("GET", "app.bsky.video.getUploadLimits", base=VIDEO_HOST,
-                   token=_bsky_video_token(sess, token, "app.bsky.video.getUploadLimits", "did:web:video.bsky.app"))
+    try:
+        limits = _bsky("GET", "app.bsky.video.getUploadLimits", base=VIDEO_HOST,
+                       token=_bsky_video_token(sess, token, "app.bsky.video.getUploadLimits", "did:web:video.bsky.app"))
+    except SystemExit as exc:
+        if "unconfirmed_email" in str(exc):
+            raise SystemExit("Bluesky takes videos only from accounts with a confirmed e-mail address: confirm it in "
+                             "Bluesky (Settings > Account), then try again; nothing was posted") from None
+        raise
     if not limits.get("canUpload"):
         raise SystemExit(f"Bluesky does not let this account upload video now ({limits.get('message') or 'no reason given'}); nothing was posted")
     if not send:
@@ -953,7 +959,12 @@ LI_FOCUSED = f"""(() => {{ const x = {LI_BOX}; const a = document.activeElement;
 LI_DIALOG = f"""(() => {{ let e = ({LI_BOX}); while (e && !(e.querySelectorAll && [...e.querySelectorAll('button')].some(b => /^(post|zveřejnit|publikovat)$/i.test((b.innerText || '').trim())))) e = e.parentElement; return e; }})()"""
 LI_MEDIA = f"""[...((({LI_DIALOG}) || document.createElement('div')).querySelectorAll('button[aria-label]'))].find(b => /media|photo|médi|fotk/i.test(b.getAttribute('aria-label')))"""
 LI_FILE = r"""[...document.querySelectorAll('input[type=file]')].filter(f => /image/.test(f.accept || 'image')).pop()"""
-LI_NEXT = r"""[...document.querySelectorAll('[role=dialog] button, button')].find(b => /^(next|další|done|hotovo)$/i.test((b.innerText || '').trim()) && !b.disabled)"""
+#: the media or document step's Next / Done: the button that has a Back button beside it (the feed has other "Next"
+#: buttons); OFF = also while it is still disabled (a video loading)
+LI_STEP = r"""(() => { const t = (b) => (b.innerText || '').trim(); const near = (b) => { for (let i = 0, p = b.parentElement; i < 3 && p; i++, p = p.parentElement) if ([...p.querySelectorAll('button')].some(x => /^(back|zpět)$/i.test(t(x)))) return true; return false; };
+  return [...document.querySelectorAll('button')].find(b => b.offsetParent !== null && (OFF || !b.disabled) && /^(next|další|done|hotovo)$/i.test(t(b)) && near(b)) || null; })()"""
+LI_NEXT = LI_STEP.replace("OFF", "false")
+LI_STEP_OPEN = LI_STEP.replace("OFF", "true")
 #: the composer shows the author's name above the editor: walk up from the editor while the block stays small (the
 #: page itself also shows the name, in the profile card) until it holds both the name and the Post button
 LI_AUTHOR = f"""(() => {{ const name = NAME; let e = ({LI_BOX});
@@ -1041,10 +1052,12 @@ def linkedin_post(d: dict, send: bool) -> str:
             if not tab.wait(LI_FILE, 15):
                 raise SystemExit("no photo field in LinkedIn's editor; nothing was posted")
             tab.upload(LI_FILE, images)
-            time.sleep(5)
+            if not tab.wait(LI_STEP_OPEN, 120):  # LinkedIn shows the files in a step of their own (Back / Next)
+                raise SystemExit("LinkedIn did not take the files (its media step did not open); nothing was posted")
+            time.sleep(2)
             end = time.monotonic() + (600 if video else 60)  # the media step's Next waits for a video to load
             while time.monotonic() < end:
-                if tab.js(f"!!({LI_BOX})") and not tab.js(f"!!({LI_NEXT})"):
+                if tab.js(f"!!({LI_BOX})") and not tab.js(f"!!({LI_STEP_OPEN})"):
                     break
                 tab.click(LI_NEXT)
                 time.sleep(3)
