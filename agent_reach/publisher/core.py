@@ -283,8 +283,9 @@ def normalize(db, body: dict) -> dict:
     text = (body.get("text") or "").strip()
     if not text and spec["text"] and not spec.get("text_optional"):
         raise Refused("the post has no text")
-    if len(text) > spec["text"]:
-        raise Refused(f"{kind}: {len(text)} characters, at most {spec['text']}")
+    from agent_reach.outbox import weight
+    if weight(text, kind) > spec["text"]:
+        raise Refused(f"{kind}: {weight(text, kind)} characters, at most {spec['text']}")
     media = [{"url": m["url"], "alt": (m.get("alt") or "").strip()} for m in body.get("media") or []]
     if len(media) > spec["images"]:
         raise Refused(f"{kind} takes at most {spec['images']} media files")

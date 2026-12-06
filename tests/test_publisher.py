@@ -472,3 +472,14 @@ def test_mp4_size_reads_the_picture_track(tmp_path):
     f = tmp_path / "a.mp4"
     f.write_bytes(b"\x00\x00\x00\x18ftypmp42" + bytes(12) + tkhd(0, 0) + tkhd(1080, 1920))
     assert outbox.mp4_size(f) == (1080, 1920)
+
+
+def test_x_counts_a_link_as_23_characters():
+    from agent_reach import outbox
+    link = "https://v4air.eu/apply/?utm_source=x&utm_medium=social&utm_campaign=v4air-2027-call&utm_content=car-is-this-for-me"
+    text = "a" * 250 + " " + link
+    assert len(text) > 280 and outbox.weight(text, "twitter-post") == 274
+    assert outbox.weight(text, "bluesky-post") == len(text)  # Bluesky counts the link as written
+    outbox.validate({"kind": "twitter-post", "text": text, "expected_name": "v4air", "target": "https://x.com/v4air"})
+    with pytest.raises(SystemExit, match="too long"):
+        outbox.validate({"kind": "twitter-post", "text": "a" * 260 + " " + link, "expected_name": "v4air", "target": "https://x.com/v4air"})

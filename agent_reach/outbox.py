@@ -93,6 +93,13 @@ def load(draft: str) -> tuple[Path, dict]:
     return p, parse(p.read_text("utf-8"))
 
 
+def weight(text: str, kind: str) -> int:
+    """The length a network counts: X counts every link as 23 characters, whatever its real length."""
+    if kind.startswith("twitter"):
+        text = re.sub(r"https?://[^\s]+", "x" * 23, text)
+    return len(text)
+
+
 def validate(d: dict) -> None:
     if d["kind"] not in KINDS:
         raise SystemExit(f"unknown kind {d['kind']!r}; one of {', '.join(KINDS)}")
@@ -103,8 +110,8 @@ def validate(d: dict) -> None:
     host = HOSTS[d["kind"].split("-")[0]]
     if host not in d["target"].replace("twitter.com", "x.com"):
         raise SystemExit(f"target must be a {host} URL")
-    if d["kind"].startswith(("twitter", "bluesky")) and d["kind"] != "bluesky-message" and len(d["text"]) > (280 if d["kind"].startswith("twitter") else 300):
-        raise SystemExit(f"too long for {d['kind'].split('-')[0]} ({len(d['text'])} characters)")
+    if d["kind"].startswith(("twitter", "bluesky")) and d["kind"] != "bluesky-message" and weight(d["text"], d["kind"]) > (280 if d["kind"].startswith("twitter") else 300):
+        raise SystemExit(f"too long for {d['kind'].split('-')[0]} ({weight(d['text'], d['kind'])} characters)")
     if d["kind"].startswith(("twitter", "linkedin")) and d["text"].lstrip().startswith("-"):
         raise SystemExit("the text must not start with '-' (the posting tool would read it as an option)")
     if d["kind"] == "linkedin-connect" and len(d["text"]) > 300:
