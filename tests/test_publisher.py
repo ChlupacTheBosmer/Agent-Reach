@@ -495,3 +495,25 @@ def test_instagram_cover_goes_with_a_video_only(db):
     with pytest.raises(core.Refused, match="goes with a video"):
         core.preview(db, {"account": acc["id"], "kind": "instagram-post", "text": "Hi", "media": [{"url": "https://app/a.jpg"}],
                           "options": {"cover": "https://app/c.jpg"}})
+
+
+def test_a_post_goes_out_at_its_time_or_not_at_all(db, monkeypatch):
+    acc = _bluesky(db)
+    body = {"account": acc["id"], "kind": "bluesky-post", "text": "Hi"}
+    h = core.preview(db, body)["hash"]
+    sent = []
+    monkeypatch.setattr(core, "in_home", lambda acc, cmd, payload, timeout=120, wait=1200: sent.append(wait) or {"ok": True, "result": "posted"})
+    # due 40 minutes ago (the publisher was down): never sent
+    old = core.enqueue(db, {**body, "confirm": h, "author": "petr", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 2400))}, "petr")
+    done = core.run_due(db)
+    assert done["id"] == old["id"] and done["status"] == "failed" and "missed its time" in done["result"] and not sent
+    # due 5 minutes ago: sent, and the browser is waited for only while it is still on time
+    core.enqueue(db, {**body, "confirm": h, "author": "petr", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 300))}, "petr")
+    assert core.run_due(db)["status"] == "sent" and 1400 < sent[0] <= 1500
+    # the browser stays busy past the window: not sent, not stuck as running
+    def busy(*a, **k):
+        raise core.Refused("the browser is busy with x")
+    monkeypatch.setattr(core, "in_home", busy)
+    core.enqueue(db, {**body, "confirm": h, "author": "petr"}, "petr")
+    assert "browser was busy" in core.run_due(db)["result"]
+    assert not db.execute("SELECT COUNT(*) FROM posts WHERE status='running'").fetchone()[0]

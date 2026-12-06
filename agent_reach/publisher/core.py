@@ -497,11 +497,12 @@ def _release(account_id: str) -> None:
             _browser.update(account=None, until=0.0, target=None)
 
 
-def in_home(account_id: str, command: str, payload: dict, timeout: float = 120) -> dict:
-    """Run one job step in that account's own Agent Reach home; browser accounts take turns for the browser."""
+def in_home(account_id: str, command: str, payload: dict, timeout: float = 120, wait: float = 1200) -> dict:
+    """Run one job step in that account's own Agent Reach home; browser accounts take turns for the browser
+    (waiting at most `wait` seconds for it)."""
     if account_id.split("-")[0] == "bluesky" or command == "configure":
         return _run_job(account_id, command, payload, timeout)
-    _claim(account_id, timeout + 60)
+    _claim(account_id, timeout + 60, wait)
     try:
         return _run_job(account_id, command, payload, timeout)
     finally:
@@ -534,8 +535,23 @@ def _run_job(account_id: str, command: str, payload: dict, timeout: float) -> di
         return {"ok": False, "error": (p.stderr or p.stdout).strip()[-600:] or f"exit {p.returncode}"}
 
 
+#: a post goes out at its time or not at all: one that the publisher could only start later than this (it was down,
+#: or the browser stayed busy) is not sent, so nothing goes out at an hour nobody chose. ponytail: one value for all;
+#: a per-post window if some posts may go out later
+LATE = 30 * 60
+
+
+def _missed(db, row_id: int, due: float, why: str) -> dict:
+    at = lambda t: time.strftime("%d %b %H:%M", time.localtime(t))  # noqa: E731
+    db.execute("UPDATE posts SET status='failed', result=?, finished=? WHERE id=?",
+               (f"not sent: {why} (due {at(due)}, now {at(time.time())}); schedule it again", time.time(), row_id))
+    store.log(db, "publisher", "post.missed", {"id": row_id, "why": why})
+    return get_post(db, row_id)
+
+
 def run_due(db, now=None) -> dict | None:
-    """Publish the oldest due post, one at a time (human pace is enforced inside the job)."""
+    """Publish the oldest due post, one at a time (human pace is enforced inside the job). A post more than LATE
+    after its time is never sent."""
     now = time.time() if now is None else now
     row = db.execute("SELECT id FROM posts WHERE status='queued' AND due<=? ORDER BY due, id LIMIT 1", (now,)).fetchone()
     if not row:
@@ -543,7 +559,13 @@ def run_due(db, now=None) -> dict | None:
     if not db.execute("UPDATE posts SET status='running' WHERE id=? AND status='queued'", (row["id"],)).rowcount:
         return None
     post = get_post(db, row["id"])
-    out = in_home(post["account"], "publish", {"post": post["payload"]}, timeout=1800)  # pacing waits + upload
+    left = post["due"] + LATE - time.time()
+    if left <= 0:
+        return _missed(db, row["id"], post["due"], "it missed its time")
+    try:  # waits for the browser only while the post is still on time
+        out = in_home(post["account"], "publish", {"post": post["payload"]}, timeout=1800, wait=left)  # pacing waits + upload
+    except Refused:  # the browser stayed busy: nothing was started
+        return _missed(db, row["id"], post["due"], "the browser was busy until it was too late")
     err = str(out.get("error") or "")
     # never retried automatically; 'unknown' = it may be out, a person looks before anything is sent again
     status = "sent" if out.get("ok") else "unknown" if err.startswith("UNKNOWN") or "Traceback" in err else "failed"
