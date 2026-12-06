@@ -162,9 +162,10 @@ class Tab:
 
     def key(self, name: str, shift: bool = False) -> None:
         mods = 8 if shift else 0
+        code = {"Enter": 13, "Escape": 27, "Tab": 9, "Backspace": 8}.get(name, 13)
         for kind in ("keyDown", "keyUp"):
             self.cdp.call("Input.dispatchKeyEvent", {"type": kind, "key": name, "code": name, "modifiers": mods,
-                                                     "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13},
+                                                     "windowsVirtualKeyCode": code, "nativeVirtualKeyCode": code},
                           target_id=self.id)
 
     def click(self, expression: str) -> bool:
@@ -254,6 +255,26 @@ class Tab:
         self.cdp._TIMEOUT = self.old
         from agent_reach.runtime import browser
         browser.save_session()
+
+
+def _uncover(tab: "Tab", expression: str, what: str) -> None:
+    """A text ending in "@name" leaves a list of suggested people open, lying over the buttons below the editor: a
+    click there would pick a person or do nothing. Escape closes the list; the button must then be on top."""
+    covered = (f"(() => {{ const b = ({expression}); if (!b) return false; b.scrollIntoView({{block: 'center'}}); const r = b.getBoundingClientRect(); "
+               "const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!e && !b.contains(e) && !e.contains(b); })()")
+    suggestions = "[...document.querySelectorAll('[role=listbox], [data-testid=typeaheadDropdown]')].some(e => e.offsetParent !== null)"
+    if tab.js(suggestions):  # an Escape sent to the editor itself closes the list and leaves the editor open
+        tab.js("(() => { (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', "
+               "{key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true})); return true; })()")
+        time.sleep(1.5)
+        if tab.js(suggestions):
+            raise SystemExit(f"a list of suggestions stays open over {what}; nothing was posted")
+    if not tab.js(covered):
+        return
+    tab.key("Escape")
+    time.sleep(1.5)
+    if tab.js(covered):
+        raise SystemExit(f"{what} is covered by something on the page; nothing was posted")
 
 
 def _norm(s: str) -> str:
@@ -619,6 +640,10 @@ def _x_compose(d: dict, want: str, send: bool) -> str:
             time.sleep(1.5)
         if not tab.wait(f"(() => {{ const b = {X_SEND}; return !!b && b.getAttribute('aria-disabled') !== 'true'; }})()", 900):
             raise SystemExit("X's Post button stays disabled (the video is not ready or not accepted); nothing was posted")
+        _uncover(tab, X_SEND, "X's Post button")
+        typed = tab.js(f"(({X_BOX}) || {{}}).innerText || ''") or ""
+        if _norm(d["text"])[:200] not in _norm(typed):
+            raise SystemExit("X's composer no longer holds the approved text; nothing was posted")
         if not send:  # leaving the composer without saving throws the draft away
             return f"check ok: logged in as @{want}, text and video in X's composer, Post ready; discarded, nothing posted"
         tab.click(X_SEND)
@@ -860,7 +885,7 @@ IG_CAPTION = r"""[...document.querySelectorAll('[role=dialog] [contenteditable=t
 IG_ALT = r"""[...document.querySelectorAll('[role=dialog] input')].filter(i => /alternativní|alt text/i.test(i.getAttribute('placeholder') || i.getAttribute('aria-label') || ''))"""
 #: Instagram's own "could not share" message: the post is not out
 IG_FAILED = r"""/nepodařilo se (sdílet|zveřejnit|nahrát)|could not be shared|couldn't (share|post|upload)|něco se pokazilo|something went wrong/i.test(((""" + IG_TOP + r""") || {}).innerText || '')"""
-IG_DONE = r"""/byl sdílen|byla sdílena|byl zveřejněn|has been shared|post shared|reel shared|was shared/i.test(((""" + IG_TOP + r""") || {}).innerText || '')"""
+IG_DONE = r"""/byl sdílen|byla sdílena|byl zveřejněn|sdílený reel|sdílený příspěvek|reel se sdílí|has been shared|is being shared|post shared|reel shared|was shared/i.test(((""" + IG_TOP + r""") || {}).innerText || '')"""
 
 
 def _ig_close(tab: "Tab") -> None:
@@ -993,6 +1018,7 @@ LI_POSTED = r"""/post successful|view post|příspěvek byl úspěšně|zobrazit
 
 def _li_document(tab: "Tab", path: str, title: str) -> None:
     """LinkedIn's "Share a document": choose the PDF, give it a title, Done; ends back in the post editor."""
+    _uncover(tab, LI_MORE, "LinkedIn's content types button")
     tab.click(LI_MORE)
     time.sleep(2)
     if not tab.click(LI_DOCUMENT):
@@ -1030,24 +1056,6 @@ def linkedin_post(d: dict, send: bool) -> str:
             tab.key("Escape")
             raise SystemExit(f"the editor does not show {d['expected_name']!r} as the author; refusing to post")
         images = [m["path"] for m in d.get("media") or []]
-        # the text goes in first, while the composer is fresh: after the photo step LinkedIn redraws it
-        typed = ""
-        for attempt in range(2):  # LinkedIn redraws the composer after photos; text typed before it has focus is lost
-            time.sleep(1.5)
-            for _ in range(5):
-                tab.click(LI_BOX)
-                time.sleep(0.6)
-                if tab.js(LI_FOCUSED):
-                    break
-            if attempt:  # a second try starts from an empty editor
-                tab.js(f"(() => {{ const x = {LI_BOX}; x.focus(); document.execCommand('selectAll'); document.execCommand('delete'); return true; }})()")
-            tab.type_lines(d["text"], newline_shift=False)
-            time.sleep(1.5)
-            typed = tab.js(f"(() => {{ const x = {LI_BOX}; return x ? x.innerText : ''; }})()") or ""
-            if _norm(d["text"])[:200] in _norm(typed):
-                break
-        else:
-            raise SystemExit(f"the editor does not contain the approved text (it shows {_norm(typed)[:60]!r}); nothing was posted")
         video = any(_is_video(m) for m in d.get("media") or [])
         document = images and images[0].lower().endswith(".pdf")
         if document:
@@ -1055,6 +1063,7 @@ def linkedin_post(d: dict, send: bool) -> str:
             if not tab.wait(LI_BOX, 60):
                 raise SystemExit("LinkedIn's editor did not come back after the document; nothing was posted")
         elif images:
+            _uncover(tab, LI_MEDIA, "LinkedIn's Media button")
             tab.click(LI_MEDIA)
             if not tab.wait(LI_FILE, 15):
                 raise SystemExit("no photo field in LinkedIn's editor; nothing was posted")
@@ -1070,6 +1079,30 @@ def linkedin_post(d: dict, send: bool) -> str:
                 time.sleep(3)
             if not tab.wait(LI_BOX, 30):
                 raise SystemExit("LinkedIn's editor did not come back after the photos; nothing was posted")
+        # files first, text after: a link typed into an editor without files becomes a link card, and LinkedIn then
+        # offers no Media button any more
+        typed = ""
+        for attempt in range(2):  # LinkedIn redraws the composer after files; text typed before it has focus is lost
+            time.sleep(1.5)
+            for _ in range(5):
+                tab.click(LI_BOX)
+                time.sleep(0.6)
+                if tab.js(LI_FOCUSED):
+                    break
+            # always from an empty editor: LinkedIn brings back an unsent draft, and a second try follows a first
+            if attempt or _norm(tab.js(f"(({LI_BOX}) || {{}}).innerText || ''") or ""):
+                tab.js(f"(() => {{ const x = {LI_BOX}; x.focus(); document.execCommand('selectAll'); document.execCommand('delete'); return true; }})()")
+                time.sleep(0.5)
+            tab.type_lines(d["text"], newline_shift=False)
+            time.sleep(1.5)
+            typed = tab.js(f"(() => {{ const x = {LI_BOX}; return x ? x.innerText : ''; }})()") or ""
+            if _norm(d["text"])[:200] in _norm(typed):
+                break
+        else:
+            raise SystemExit(f"the editor does not contain the approved text (it shows {_norm(typed)[:60]!r}); nothing was posted")
+        _uncover(tab, LI_POST, "LinkedIn's Post button")
+        if not tab.js(f"!!({LI_BOX})"):
+            raise SystemExit("LinkedIn's editor closed while its suggestions were being closed; nothing was posted")
         if images:  # the text must have survived the photo step
             typed = tab.js(f"(() => {{ const x = {LI_BOX}; return x ? x.innerText : ''; }})()") or ""
             if _norm(d["text"])[:200] not in _norm(typed):
