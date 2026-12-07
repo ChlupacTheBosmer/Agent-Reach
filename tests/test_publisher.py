@@ -82,7 +82,7 @@ def test_only_the_confirmed_content_is_queued(db):
     assert post["status"] == "queued" and post["author"] == "petr" and post["hash"] == h
 
 
-def test_queue_runs_due_posts_once_and_never_retries_failures(db, monkeypatch):
+def test_queue_runs_due_posts_once_and_a_failure_waits_for_its_next_try(db, monkeypatch):
     acc = _bluesky(db)
     body = {"account": acc["id"], "kind": "bluesky-post", "text": "Later"}
     h = core.preview(db, body)["hash"]
@@ -90,8 +90,8 @@ def test_queue_runs_due_posts_once_and_never_retries_failures(db, monkeypatch):
     now = core.enqueue(db, {**body, "confirm": h, "author": "petr"}, "petr")
     monkeypatch.setattr(core, "in_home", lambda *a, **k: {"ok": False, "error": "Bluesky: HTTP 401"})
     done = core.run_due(db)
-    assert done["id"] == now["id"] and done["status"] == "failed" and "401" in done["result"]
-    assert core.run_due(db) is None  # the failed post is not picked again, the future one is not due
+    assert done["id"] == now["id"] and done["status"] == "queued" and "401" in done["result"]
+    assert core.run_due(db) is None  # the failed post waits for its next try, the future one is not due
     assert core.get_post(db, later["id"])["status"] == "queued"
 
 
@@ -497,23 +497,46 @@ def test_instagram_cover_goes_with_a_video_only(db):
                           "options": {"cover": "https://app/c.jpg"}})
 
 
-def test_a_post_goes_out_at_its_time_or_not_at_all(db, monkeypatch):
+def test_a_post_that_could_not_go_out_is_tried_again_that_day_only(db, monkeypatch):
     acc = _bluesky(db)
     body = {"account": acc["id"], "kind": "bluesky-post", "text": "Hi"}
     h = core.preview(db, body)["hash"]
-    sent = []
-    monkeypatch.setattr(core, "in_home", lambda acc, cmd, payload, timeout=120, wait=1200: sent.append(wait) or {"ok": True, "result": "posted"})
-    # due 40 minutes ago (the publisher was down): never sent
-    old = core.enqueue(db, {**body, "confirm": h, "author": "petr", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 2400))}, "petr")
-    done = core.run_due(db)
-    assert done["id"] == old["id"] and done["status"] == "failed" and "missed its time" in done["result"] and not sent
-    # due 5 minutes ago: sent, and the browser is waited for only while it is still on time
-    core.enqueue(db, {**body, "confirm": h, "author": "petr", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 300))}, "petr")
-    assert core.run_due(db)["status"] == "sent" and 1400 < sent[0] <= 1500
-    # the browser stays busy past the window: not sent, not stuck as running
+    now = [1_800_000_000.0]  # a fixed clock
+    monkeypatch.setattr(core.time, "time", lambda: now[0])
+    day_end = core.end_of_day(now[0])
+    calls = []
+    def job(acc, cmd, payload, timeout=120, wait=1200):
+        calls.append(wait)
+        return answers.pop(0)
+    monkeypatch.setattr(core, "in_home", job)
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+    # hours late (publisher was down) but the same day: still sent
+    answers = [{"ok": True, "result": "posted"}]
+    assert day_end - now[0] > 14 * 3600  # the clock stands at 09:00 in Prague
+    core.enqueue(db, {**body, "confirm": h, "author": "petr", "at": iso(now[0] - 3 * 3600)}, "petr")
+    assert core.run_due(db)["status"] == "sent"
+    # a failed attempt is queued again 10, 20, 30, then every 60 minutes
+    answers = [{"ok": False, "error": "no Create button on Instagram; nothing was posted"}] * 3 + [{"ok": True, "result": "posted"}]
+    p = core.enqueue(db, {**body, "confirm": h, "author": "petr", "at": iso(now[0])}, "petr")
+    for gap in (10, 20, 30):
+        r = core.run_due(db)
+        assert r["status"] == "queued" and r["due"] == now[0] + gap * 60 and "next try" in r["result"]
+        assert core.run_due(db) is None  # not before its next try
+        now[0] = r["due"]
+    assert core.run_due(db)["status"] == "sent"
+    # an unknown outcome is never repeated
+    answers = [{"ok": False, "error": "UNKNOWN: X's composer did not close after Post"}]
+    core.enqueue(db, {**body, "confirm": h, "author": "petr", "at": iso(now[0])}, "petr")
+    assert core.run_due(db)["status"] == "unknown"
+    # a busy browser counts as a failed attempt, and no post is left running
     def busy(*a, **k):
         raise core.Refused("the browser is busy with x")
     monkeypatch.setattr(core, "in_home", busy)
-    core.enqueue(db, {**body, "confirm": h, "author": "petr"}, "petr")
-    assert "browser was busy" in core.run_due(db)["result"]
+    core.enqueue(db, {**body, "confirm": h, "author": "petr", "at": iso(now[0])}, "petr")
+    assert core.run_due(db)["status"] == "queued"
     assert not db.execute("SELECT COUNT(*) FROM posts WHERE status='running'").fetchone()[0]
+    # when the day is over it gives up, and never tries on the next day
+    now[0] = core.end_of_day(now[0]) + 60
+    r = core.run_due(db)
+    assert r["status"] == "failed" and "day ended" in r["result"]
+    assert core.run_due(db) is None

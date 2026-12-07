@@ -535,23 +535,50 @@ def _run_job(account_id: str, command: str, payload: dict, timeout: float) -> di
         return {"ok": False, "error": (p.stderr or p.stdout).strip()[-600:] or f"exit {p.returncode}"}
 
 
-#: a post goes out at its time or not at all: one that the publisher could only start later than this (it was down,
-#: or the browser stayed busy) is not sent, so nothing goes out at an hour nobody chose. ponytail: one value for all;
-#: a per-post window if some posts may go out later
-LATE = 30 * 60
+#: a post that could not go out at its time (the publisher was down, the browser busy, or an attempt failed before
+#: anything was posted) is tried again later the same day, in the team's time zone, and never after that day ends.
+#: An attempt whose outcome is unknown (it may be out) is never repeated.
+DAY_TZ = "Europe/Prague"
+RETRY_MINUTES = (10, 20, 30, 60)  # gaps between attempts; the last one repeats until the day ends
 
 
-def _missed(db, row_id: int, due: float, why: str) -> dict:
-    at = lambda t: time.strftime("%d %b %H:%M", time.localtime(t))  # noqa: E731
-    db.execute("UPDATE posts SET status='failed', result=?, finished=? WHERE id=?",
-               (f"not sent: {why} (due {at(due)}, now {at(time.time())}); schedule it again", time.time(), row_id))
-    store.log(db, "publisher", "post.missed", {"id": row_id, "why": why})
-    return get_post(db, row_id)
+def end_of_day(t: float) -> float:
+    """The first moment of the day after the one `t` falls on, in DAY_TZ."""
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo(DAY_TZ)
+    day = dt.datetime.fromtimestamp(t, tz).date() + dt.timedelta(days=1)
+    return dt.datetime(day.year, day.month, day.day, tzinfo=tz).timestamp()
+
+
+def _hhmm(t: float) -> str:
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    return dt.datetime.fromtimestamp(t, ZoneInfo(DAY_TZ)).strftime("%d %b %H:%M")
+
+
+def _try_later(db, post: dict, meta: dict, why: str) -> dict:
+    """Queue the post again for later today, or give up when its day is over."""
+    planned = meta.get("planned", post["due"])
+    tries = int(meta.get("tries", 0)) + 1
+    nxt = time.time() + 60 * RETRY_MINUTES[min(tries, len(RETRY_MINUTES)) - 1]
+    meta = {**meta, "planned": planned, "tries": tries, "last_error": why[:300]}
+    if nxt >= end_of_day(planned):
+        db.execute("UPDATE posts SET status='failed', result=?, finished=?, meta=? WHERE id=?",
+                   (f"not sent: its day ended after {tries} attempt{'s' if tries > 1 else ''} (planned {_hhmm(planned)}); last: {why}",
+                    time.time(), json.dumps(meta, ensure_ascii=False), post["id"]))
+        store.log(db, "publisher", "post.failed", {"id": post["id"], "tries": tries, "why": why[:300]})
+    else:
+        db.execute("UPDATE posts SET status='queued', due=?, result=?, meta=? WHERE id=?",
+                   (nxt, f"attempt {tries} did not go out ({why}); next try {_hhmm(nxt)} (planned {_hhmm(planned)})",
+                    json.dumps(meta, ensure_ascii=False), post["id"]))
+        store.log(db, "publisher", "post.retry", {"id": post["id"], "tries": tries, "next": nxt, "why": why[:300]})
+    return get_post(db, post["id"])
 
 
 def run_due(db, now=None) -> dict | None:
-    """Publish the oldest due post, one at a time (human pace is enforced inside the job). A post more than LATE
-    after its time is never sent."""
+    """Publish the oldest due post, one at a time (human pace is enforced inside the job). A post that could not go
+    out is tried again later the same day (see RETRY_MINUTES), never on a later day."""
     now = time.time() if now is None else now
     row = db.execute("SELECT id FROM posts WHERE status='queued' AND due<=? ORDER BY due, id LIMIT 1", (now,)).fetchone()
     if not row:
@@ -559,16 +586,19 @@ def run_due(db, now=None) -> dict | None:
     if not db.execute("UPDATE posts SET status='running' WHERE id=? AND status='queued'", (row["id"],)).rowcount:
         return None
     post = get_post(db, row["id"])
-    left = post["due"] + LATE - time.time()
-    if left <= 0:
-        return _missed(db, row["id"], post["due"], "it missed its time")
-    try:  # waits for the browser only while the post is still on time
-        out = in_home(post["account"], "publish", {"post": post["payload"]}, timeout=1800, wait=left)  # pacing waits + upload
-    except Refused:  # the browser stayed busy: nothing was started
-        return _missed(db, row["id"], post["due"], "the browser was busy until it was too late")
+    meta = json.loads(post.get("meta") or "{}")
+    end = end_of_day(meta.get("planned", post["due"]))
+    if time.time() >= end:  # e.g. the publisher was down past midnight
+        return _try_later(db, post, meta, "the publisher could not start it that day")
+    try:  # waits for the browser at most 20 minutes, and never past the end of the day
+        out = in_home(post["account"], "publish", {"post": post["payload"]}, timeout=1800, wait=min(1200, end - time.time()))
+    except Refused as exc:  # the browser stayed busy: nothing was started
+        return _try_later(db, post, meta, str(exc))
     err = str(out.get("error") or "")
-    # never retried automatically; 'unknown' = it may be out, a person looks before anything is sent again
+    # 'unknown' = it may be out: never repeated, a person looks; a plain failure stopped before anything was posted
     status = "sent" if out.get("ok") else "unknown" if err.startswith("UNKNOWN") or "Traceback" in err else "failed"
+    if status == "failed":
+        return _try_later(db, post, meta, err or "failed")
     db.execute("UPDATE posts SET status=?, result=?, finished=? WHERE id=?",
                (status, out.get("result") or out.get("error") or "", time.time(), row["id"]))
     store.log(db, "publisher", f"post.{status}", {"id": row["id"], **out})
