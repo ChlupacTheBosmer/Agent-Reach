@@ -59,6 +59,7 @@ def for_account(db, acc: dict) -> dict | None:
 def _public(p: dict, used: list, live: bool) -> dict:
     out = {k: p[k] for k in ("id", "kind", "label", "owner", "country", "city", "org", "timezone", "ok", "error", "checked", "created")}
     out["household"] = None if p["household"] is None else bool(p["household"])
+    out["shared"] = bool(p.get("shared"))
     out["used_by"] = used
     if p["kind"] == "address":
         out["address"] = urlsplit(p["url"]).hostname or ""
@@ -170,6 +171,17 @@ def rename(db, pid: str, label: str, actor: str) -> dict:
     db.execute("UPDATE proxies SET label=? WHERE id=?", (label, pid))
     store.log(db, actor, "proxy.rename", {"proxy": pid, "label": label})
     return {"ok": True}
+
+
+def share(db, pid: str, shared: bool, actor: str) -> dict:
+    """A member's tunnel offered to the whole team (any member may then give it to accounts), or taken back. Taking
+    it back leaves accounts already on it there; the owner moves them if they want to."""
+    p = row(db, pid)
+    if p["kind"] != "tailscale":
+        raise core.Refused("only a home tunnel can be shared; team addresses are everyone's already")
+    db.execute("UPDATE proxies SET shared=? WHERE id=?", (1 if shared else 0, pid))
+    store.log(db, actor, "proxy.share", {"proxy": pid, "shared": bool(shared)})
+    return {"ok": True, "shared": bool(shared)}
 
 
 def delete(db, pid: str, actor: str) -> dict:

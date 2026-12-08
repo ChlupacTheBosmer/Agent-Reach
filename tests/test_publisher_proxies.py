@@ -190,3 +190,15 @@ def test_a_tunnel_removed_elsewhere_stops_and_a_tagged_device_names_no_person(db
     shown = proxies.tunnel_status(proxies.row(db, t))
     assert shown["login"] == "" and shown["tailnet"] == "petr.example"
 
+
+
+def test_a_home_tunnel_can_be_offered_to_the_team_and_taken_back(db):
+    t = proxies.create_tunnel(db, "Peter", "Peter")["id"]
+    assert proxies.list_all(db, live=False)[0]["shared"] is False
+    assert proxies.share(db, t, True, "Peter")["shared"] is True
+    assert [p["shared"] for p in proxies.list_all(db, live=False) if p["id"] == t] == [True]
+    proxies.share(db, t, False, "Peter")
+    assert proxies.row(db, t)["shared"] == 0
+    proxies.add_addresses(db, "5.6.7.8:6001:u:p", "petr")
+    with pytest.raises(core.Refused, match="only a home tunnel"):
+        proxies.share(db, "addr-1", True, "petr")

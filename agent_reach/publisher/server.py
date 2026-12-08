@@ -46,6 +46,7 @@ ROUTES = [
     ("POST", r"/v1/proxies", lambda db, b, a, m: proxies.add_addresses(db, b.get("lines", ""), a)),
     ("POST", r"/v1/proxies/([\w-]+)/check", lambda db, b, a, m: proxies.check(db, m[1], a)),
     ("POST", r"/v1/proxies/([\w-]+)/rename", lambda db, b, a, m: proxies.rename(db, m[1], b.get("label", ""), a)),
+    ("POST", r"/v1/proxies/([\w-]+)/share", lambda db, b, a, m: proxies.share(db, m[1], bool(b.get("shared")), a)),
     ("POST", r"/v1/proxies/([\w-]+)/delete", lambda db, b, a, m: proxies.delete(db, m[1], a)),
     ("POST", r"/v1/proxies/([\w-]+)/login", lambda db, b, a, m: proxies.login(db, m[1], a)),
     ("POST", r"/v1/proxies/([\w-]+)/exit-node", lambda db, b, a, m: proxies.set_exit_node(db, m[1], str(b.get("node") or ""), a)),
