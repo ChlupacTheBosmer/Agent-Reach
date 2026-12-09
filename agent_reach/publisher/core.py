@@ -172,6 +172,8 @@ def create_account(db, body: dict, actor: str) -> dict:
     route = NETWORKS[network]["route"]
     if body.get("via"):
         return _create_via(db, network, label, owner, body, actor)
+    if body.get("home"):
+        return _create_borrowed(db, network, label, owner, body, actor)
     proxy = (body.get("proxy") or "").strip()
     setup = {}
     platform = body.get("browser_platform")
@@ -202,6 +204,27 @@ def create_account(db, body: dict, actor: str) -> dict:
     if setup:
         in_home(acc["id"], "configure", {k: v for k, v in setup.items() if k != "country"})
     store.log(db, actor, "account.create", {**public(acc), "proxy_country": setup.get("country", "")})
+    return public(acc)
+
+
+#: a page posted by a person's login: the page account uses that login's browser home (no login of its own)
+BORROWS = {"linkedinpage": "linkedin", "facebookpage": "facebook"}
+
+
+def _create_borrowed(db, network: str, label: str, owner: str, body: dict, actor: str) -> dict:
+    """A company page or Facebook Page that a person's login manages: it lives in that login's browser home, so it needs
+    no login and no proxy of its own (it goes out the way that login does)."""
+    login = account(db, str(body.get("home") or ""))
+    if BORROWS.get(network) != login["network"] or login.get("via") or login.get("home"):
+        raise Refused(f"a {network} account can use the login of a {BORROWS.get(network, 'matching')} account that manages it")
+    acc = {"id": f"{network}-{slug(label)}", "network": network, "label": label, "owner": owner, "route": "browser",
+           "handle": (body.get("handle") or "").strip().lstrip("@"), "proxy": login["proxy"], "created": time.time(),
+           "status": "new", "via": "", "home": login["id"]}
+    if db.execute("SELECT 1 FROM accounts WHERE id=?", (acc["id"],)).fetchone():
+        raise Refused(f"account {acc['id']} exists")
+    db.execute("INSERT INTO accounts(id, network, label, owner, route, handle, proxy, status, created, via, home) "
+               "VALUES (:id,:network,:label,:owner,:route,:handle,:proxy,:status,:created,:via,:home)", acc)
+    store.log(db, actor, "account.create", public(acc))
     return public(acc)
 
 

@@ -563,7 +563,7 @@ def test_business_suite_accounts_borrow_a_facebook_login(db, monkeypatch, home_c
     with pytest.raises(core.Refused, match="not read yet"):
         insights.collect_account(db, ig["id"])
     from agent_reach.publisher import proxies
-    with pytest.raises(core.Refused, match="goes out the way its Facebook login"):
+    with pytest.raises(core.Refused, match="goes out the way its login"):
         proxies.assign(db, ig["id"], "anything", "petr")
     # removing it never deletes the Facebook login's browser home
     core.home(fb["id"]).mkdir(parents=True)
@@ -589,3 +589,14 @@ def test_video_covers_by_network(db, home_calls):
         core.preview(db, {"account": bsky["id"], "kind": "bluesky-post", "text": "Hi", "media": [mp4], "options": cover})
     with pytest.raises(core.Refused, match="goes with a video"):
         core.preview(db, {"account": li["id"], "kind": "linkedin-post", "text": "Hi", "media": [png], "options": cover})
+
+
+def test_a_page_can_use_the_login_of_the_person_who_manages_it(db, home_calls):
+    li = core.create_account(db, {"network": "linkedin", "label": "Petr Chlup", "owner": "Petr", "proxy": "http://u:p@li.example:8000"}, "petr")
+    page = core.create_account(db, {"network": "linkedinpage", "label": "V4 AI Researchers Meetup", "owner": "V4AIR", "handle": "v4air", "home": li["id"]}, "petr")
+    assert page["home"] == li["id"] and page["proxy"] == li["proxy"] and not page["via"] and core.home_of(db, page["id"]) == li["id"]
+    with pytest.raises(core.Refused, match="can use the login of a linkedin"):
+        core.create_account(db, {"network": "linkedinpage", "label": "X", "owner": "V4AIR", "home": page["id"]}, "petr")
+    from agent_reach.publisher import proxies
+    with pytest.raises(core.Refused, match="goes out the way its login"):
+        proxies.assign(db, page["id"], "anything", "petr")

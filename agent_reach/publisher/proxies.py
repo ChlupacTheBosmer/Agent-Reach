@@ -369,8 +369,8 @@ def assign(db, account_id: str, pid: str, actor: str) -> dict:
     acc = core.account(db, account_id)
     if acc["route"] != "browser":
         raise core.Refused(f"{acc['label']} is not a browser account; it needs no proxy")
-    if acc.get("via"):
-        raise core.Refused(f"{acc['label']} goes out the way its Facebook login ({acc['home']}) does; change that account's proxy instead")
+    if acc.get("home"):
+        raise core.Refused(f"{acc['label']} goes out the way its login ({acc['home']}) does; change that account's proxy instead")
     p = row(db, pid)
     old = for_account(db, acc)
     if old and old["id"] == pid:
