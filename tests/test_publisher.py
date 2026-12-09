@@ -600,3 +600,15 @@ def test_a_page_can_use_the_login_of_the_person_who_manages_it(db, home_calls):
     from agent_reach.publisher import proxies
     with pytest.raises(core.Refused, match="goes out the way its login"):
         proxies.assign(db, page["id"], "anything", "petr")
+
+
+def test_instagram_collaborators(db, home_calls):
+    acc = core.create_account(db, {"network": "instagram", "label": "V4AIR", "owner": "V4AIR", "handle": "v4_air", "proxy": "http://u:p@ig.example:8000"}, "petr")
+    db.execute("UPDATE accounts SET status='ok' WHERE id=?", (acc["id"],))
+    reel = {"account": acc["id"], "kind": "instagram-reel", "text": "Hi", "media": [{"url": "https://app/media/videos/a.mp4"}]}
+    got = core.preview(db, {**reel, "options": {"collaborators": "@cuni.cz, prg.ai"}})["post"]["options"]
+    assert got == {"collaborators": "cuni.cz,prg.ai"}
+    with pytest.raises(core.Refused, match="up to 5"):
+        core.preview(db, {**reel, "options": {"collaborators": "a b c d e f"}})
+    with pytest.raises(core.Refused, match="up to 5"):
+        core.preview(db, {**reel, "options": {"collaborators": "not a/handle"}})

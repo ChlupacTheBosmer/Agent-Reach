@@ -883,6 +883,11 @@ def _ig_button(pattern: str) -> str:
 
 
 IG_FILE = r"""[...document.querySelectorAll('[role=dialog] input[type=file]')].pop()"""
+#: the share step's "Add collaborators" field, the tick box of the suggested account whose handle (first line) is
+#: exactly HANDLE (a JSON string), and the list's Done
+IG_COLLAB = r"""[...document.querySelectorAll('[role=dialog] input')].find(i => /spolupracovník|collaborator/i.test(i.placeholder || i.getAttribute('aria-label') || ''))"""
+IG_COLLAB_BOX = r"""[...document.querySelectorAll('input[type=checkbox]')].filter(c => c.offsetParent !== null).find(c => { let p = c; for (let k = 0; k < 7 && p; k++, p = p.parentElement) { const t = (p.innerText || '').trim(); if (t) return t.split('\n')[0].trim().toLowerCase() === HANDLE.toLowerCase(); } return false; })"""
+IG_COLLAB_DONE = r"""[...document.querySelectorAll('[role=dialog] [role=button], [role=dialog] button')].filter(e => e.offsetParent !== null).find(b => /^(hotovo|done)$/i.test((b.innerText || '').trim()))"""
 #: the Edit step of a video: its "Cover photo > Select from computer" field (takes pictures only)
 IG_COVER_FILE = r"""[...document.querySelectorAll('[role=dialog] input[type=file]')].find(f => /image/.test(f.accept || '') && !/video/.test(f.accept || ''))"""
 IG_CAPTION = r"""[...document.querySelectorAll('[role=dialog] [contenteditable=true]')].find(x => /popis|caption/i.test(x.getAttribute('aria-label') || x.getAttribute('aria-placeholder') || ''))"""
@@ -968,13 +973,36 @@ def instagram(d: dict, send: bool) -> str:
                 if alt:
                     tab.js(f"(() => {{ const x = ({IG_ALT})[{i}]; x.focus(); x.click(); return true; }})()")
                     tab.cdp.call("Input.insertText", {"text": alt}, target_id=tab.id)
+        collabs = [h for h in ((d.get("options") or {}).get("collaborators") or "").split(",") if h]
+        if collabs:  # invite collaborators: type each handle, tick exactly that account, then Done
+            if not tab.wait(IG_COLLAB, 15):
+                _ig_close(tab)
+                raise SystemExit("no 'Add collaborators' field in Instagram's dialog; nothing was posted")
+            tab.click(IG_COLLAB)
+            for h in collabs:
+                tab.js(f"(() => {{ const i = {IG_COLLAB}; i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ''); "
+                       "i.dispatchEvent(new Event('input', {bubbles: true})); return true; })()")
+                tab.type_lines(h, newline_shift=False)
+                box = IG_COLLAB_BOX.replace("HANDLE", json.dumps(h))
+                if not tab.wait(box, 20):
+                    _ig_close(tab)
+                    raise SystemExit(f"Instagram does not offer the account @{h} as a collaborator; nothing was posted")
+                if not tab.js(f"({box}).checked"):
+                    tab.click(box)
+                    time.sleep(1)
+                if not tab.js(f"({box}).checked"):
+                    _ig_close(tab)
+                    raise SystemExit(f"@{h} could not be ticked as a collaborator; nothing was posted")
+            tab.click(IG_COLLAB_DONE)
+            time.sleep(2)
         share = _ig_button("sdílet|share")
         if not tab.js(f"!!({share})"):
             _ig_close(tab)
             raise SystemExit("no Share button in Instagram's dialog; nothing was posted")
         if not send:
             _ig_close(tab)
-            return f"check ok: logged in as @{want}, {len(media)} file(s) in{', cover set' if cover_set else ''}, caption typed, Share present; discarded, nothing posted"
+            invited = f", collaborators {', '.join('@' + h for h in collabs)}" if collabs else ""
+            return f"check ok: logged in as @{want}, {len(media)} file(s) in{', cover set' if cover_set else ''}, caption typed{invited}, Share present; discarded, nothing posted"
         tab.click(share)
         if not tab.wait(f"({IG_DONE}) || ({IG_FAILED})", 240):
             seen = _norm(tab.js(f"((({IG_TOP}) || {{}}).innerText || '')") or "")[:120]

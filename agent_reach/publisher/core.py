@@ -34,8 +34,8 @@ NETWORKS = {
         "facebook-page-post": {"text": 5000, "images": 10, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment", "cover"]},
         "facebook-comment-reply": {"text": 2000, "images": 0, "target": "comment"}}},
     "instagram": {"route": "browser", "kinds": {
-        "instagram-post": {"text": 2200, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment", "cover"]},
-        "instagram-reel": {"text": 2200, "images": 1, "min_media": 1, "target": "own", "media": "video", "options": ["first_comment", "cover"]},
+        "instagram-post": {"text": 2200, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment", "cover", "collaborators"]},
+        "instagram-reel": {"text": 2200, "images": 1, "min_media": 1, "target": "own", "media": "video", "options": ["first_comment", "cover", "collaborators"]},
         "instagram-comment-reply": {"text": 2200, "images": 0, "target": "comment"}}},
     "linkedinpage": {"route": "browser", "kinds": {
         "linkedin-page-post": {"text": 3000, "images": 9, "target": "own", "media": "image, video or document", "options": ["first_comment", "document_title", "cover"]},
@@ -344,6 +344,8 @@ def normalize(db, body: dict) -> dict:
             raise Refused(f"{kind} cannot go through Meta Business Suite; it takes {', '.join(sorted(VIA[acc['via']].get(acc['network'], ())))}")
         if (body.get("options") or {}).get("first_comment"):
             raise Refused("a first comment is not available through Meta Business Suite yet; leave it empty")
+        if (body.get("options") or {}).get("collaborators"):
+            raise Refused("collaborators are not available through Meta Business Suite yet; use the Instagram account's own login")
         if (body.get("options") or {}).get("cover") and kind == "instagram-post":
             raise Refused("through Meta Business Suite a cover picture goes with a reel only (one video, kind instagram-reel)")
     text = (body.get("text") or "").strip()
@@ -400,6 +402,11 @@ def normalize(db, body: dict) -> dict:
             raise Refused("on a Facebook Page a cover picture goes with a single video, posted through Meta Business Suite")
         if urlsplit(options["cover"]).scheme != "https" or options["cover"].lower().split("?")[0].rsplit(".", 1)[-1] not in ("jpg", "jpeg", "png"):
             raise Refused("the cover must be a JPEG or PNG picture at an https address")
+    if options.get("collaborators"):  # Instagram collab post: up to 5 accounts are invited to share it on their profile
+        handles = [h.lstrip("@") for h in re.split(r"[\s,]+", options["collaborators"]) if h.strip("@")]
+        if len(handles) > 5 or not all(re.fullmatch(r"[A-Za-z0-9._]{1,30}", h) for h in handles):
+            raise Refused("collaborators are up to 5 Instagram handles, like partner_university or @partner.university")
+        options["collaborators"] = ",".join(handles)
     if docs and not options.get("document_title"):
         options["document_title"] = (text.splitlines() or ["Document"])[0][:58]  # LinkedIn asks for a title
     if not docs:
