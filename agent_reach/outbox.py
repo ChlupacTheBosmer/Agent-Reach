@@ -263,7 +263,8 @@ def _uncover(tab: "Tab", expression: str, what: str) -> None:
     click there would pick a person or do nothing. Escape closes the list; the button must then be on top."""
     covered = (f"(() => {{ const b = ({expression}); if (!b) return false; b.scrollIntoView({{block: 'center'}}); const r = b.getBoundingClientRect(); "
                "const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!e && !b.contains(e) && !e.contains(b); })()")
-    suggestions = "[...document.querySelectorAll('[role=listbox], [data-testid=typeaheadDropdown], [role=option]')].some(e => e.offsetParent !== null)"
+    # an empty list box (LinkedIn's page composer keeps one) is no list of suggestions
+    suggestions = "[...document.querySelectorAll('[role=listbox], [data-testid=typeaheadDropdown], [role=option]')].some(e => e.offsetParent !== null && (e.innerText || '').trim())"
     if tab.js(suggestions):  # an Escape sent to the editor itself closes the list and leaves the editor open
         tab.js("(() => { (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', "
                "{key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true})); return true; })()")
@@ -992,7 +993,8 @@ def instagram(d: dict, send: bool) -> str:
 # ── LinkedIn posts: the profile's "Start a post", or a company page's admin "Create" ──
 
 LI_START = r"""[...document.querySelectorAll('main button, main [role=button], [role=main] button, [role=main] [role=button], main a, main div[tabindex], button, [role=button]')].find(b => /^(start a post|začít příspěvek|začněte příspěvek|vytvořit příspěvek|create a post|create|vytvořit)$/i.test((b.innerText || b.getAttribute('aria-label') || '').trim()))"""
-LI_MENU_POST = r"""[...document.querySelectorAll('[role=menu] [role=menuitem], [role=menu] button, .artdeco-dropdown__content button, .artdeco-dropdown__content [role=button]')].find(b => /^(start a post|začít příspěvek|příspěvek|post)$/i.test((b.innerText || '').trim()))"""
+#: a page's Create menu: the item whose first line is "Start a post" (a description line follows it)
+LI_MENU_POST = r"""[...document.querySelectorAll('[role=menu] [role=menuitem], [role=menu] button, .artdeco-dropdown__content button, .artdeco-dropdown__content [role=button], [role=dialog] button, [role=dialog] a, [role=dialog] [role=button]')].filter(e => e.offsetParent !== null).find(b => /^(start a post|začít příspěvek|příspěvek|post)$/i.test(((b.innerText || '').split('\n')[0] || '').trim()))"""
 #: the editor: in a dialog (older layout) or LinkedIn's composer at /sharing/compose (a tiptap/ProseMirror box, no
 #: dialog role); comment boxes under feed posts sit in forms and are never it
 LI_BOX = r"""[...document.querySelectorAll('[role=dialog] [role=textbox][contenteditable=true], [contenteditable=true].ProseMirror, [contenteditable=true][role=textbox]')].filter(x => !x.closest('form, .comments-comment-box')).pop()"""
@@ -1057,11 +1059,14 @@ def _li_document(tab: "Tab", path: str, title: str) -> None:
 
 def linkedin_post(d: dict, send: bool) -> str:
     page = d["kind"] == "linkedin-page-post"
-    url = d["target"].rstrip("/") + "/admin/dashboard/" if page else "https://www.linkedin.com/feed/"
+    # a page's own address takes its admin to the admin view (LinkedIn's admin address works only with the page's number)
+    url = d["target"] if page else "https://www.linkedin.com/feed/"
     tab = Tab(url, "linkedin")
     try:
         tab.wait("document.querySelector('main, [role=main]')", 30)
         time.sleep(4)
+        if page and "/admin" not in (tab.js("location.href") or ""):
+            raise SystemExit("this LinkedIn login does not open the page's admin view (not an admin?); nothing was posted")
         if not tab.click(LI_START):
             raise SystemExit("no 'Start a post' / 'Create' button (not a page admin, or not logged in); nothing was posted")
         time.sleep(2)

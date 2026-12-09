@@ -137,9 +137,9 @@ def _browser_check() -> dict:
         if tab.js(PASSWORD_FIELD) or tab.js(r"/\/(login|authwall|checkpoint|accounts\/login)/.test(location.pathname)"):
             return {"ok": False, "error": "not logged in: open the login view and log in"}
         if net == "linkedinpage":  # the person's login must be an admin of the page: its admin view opens
-            tab.js(f"location.href = {json.dumps('https://www.linkedin.com/company/' + acc.get('handle', '') + '/admin/dashboard/')}")
-            time.sleep(10)
-            if "/unavailable" in (tab.js("location.href") or "") or "/admin" not in (tab.js("location.href") or ""):
+            tab.js(f"location.href = {json.dumps('https://www.linkedin.com/company/' + acc.get('handle', '') + '/')}")
+            time.sleep(10)  # an admin lands on the admin view by itself
+            if "/admin" not in (tab.js("location.href") or ""):
                 return {"ok": False, "error": f"this LinkedIn login is not an admin of linkedin.com/company/{acc.get('handle', '')}"}
             return {"ok": True, "result": f"admin of linkedin.com/company/{acc.get('handle', '')}"}
         if net == "facebookpage":
