@@ -612,3 +612,13 @@ def test_instagram_collaborators(db, home_calls):
         core.preview(db, {**reel, "options": {"collaborators": "a b c d e f"}})
     with pytest.raises(core.Refused, match="up to 5"):
         core.preview(db, {**reel, "options": {"collaborators": "not a/handle"}})
+
+    # changed later on the scheduled post, with the same checks
+    post = core.enqueue(db, {**reel, "confirm": core.preview(db, reel)["hash"], "author": "petr", "at": "2099-01-01T10:00:00+01:00"}, "petr")
+    assert core.set_collaborators(db, post["id"], {"collaborators": "@prg.ai"}, "petr")["payload"]["options"] == {"collaborators": "prg.ai"}
+    assert core.set_collaborators(db, post["id"], {"collaborators": ""}, "petr")["payload"]["options"] == {}
+    with pytest.raises(core.Refused, match="up to 5"):
+        core.set_collaborators(db, post["id"], {"collaborators": "a/b"}, "petr")
+    core.cancel(db, post["id"], "petr")
+    with pytest.raises(core.Refused, match="not gone out"):
+        core.set_collaborators(db, post["id"], {"collaborators": "prg.ai"}, "petr")

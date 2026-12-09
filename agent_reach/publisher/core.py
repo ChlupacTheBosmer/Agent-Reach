@@ -521,6 +521,23 @@ def cancel(db, post_id: int, actor: str) -> dict:
     return get_post(db, post_id)
 
 
+def set_collaborators(db, post_id: int, body: dict, actor: str) -> dict:
+    """Change who is invited as a collaborator on a scheduled Instagram post (empty = none), up to the moment it goes out.
+    The post goes through the same checks as a new one."""
+    post = get_post(db, post_id)
+    if post["status"] != "queued":
+        raise Refused("only a scheduled post that has not gone out can be changed")
+    if not post["payload"]["kind"].startswith("instagram-"):
+        raise Refused("collaborators are for Instagram posts only")
+    new = normalize(db, {**post["payload"], "options": {**post["payload"]["options"], "collaborators": str(body.get("collaborators") or "")}})
+    n = db.execute("UPDATE posts SET payload=?, hash=? WHERE id=? AND status='queued'",
+                   (json.dumps(new, ensure_ascii=False), digest(new), post_id)).rowcount
+    if not n:
+        raise Refused("the post started going out just now; it was not changed")
+    store.log(db, actor, "post.collaborators", {"id": post_id, "collaborators": new["options"].get("collaborators", "")})
+    return get_post(db, post_id)
+
+
 def resolve(db, post_id: int, body: dict, actor: str) -> dict:
     """A person looked at the account: an 'unknown' post did go out (sent, maybe with its link) or did not (failed)."""
     outcome, url = body.get("outcome"), str(body.get("url") or "").strip()
