@@ -517,7 +517,8 @@ def enqueue(db, body: dict, actor: str) -> dict:
         status = "proposed" if actions.level(acc, action) == "ask" else "queued"
     # app metadata, outside the confirmed content: tags, the group of per-network variants, the inbox item answered
     meta = {"tags": [str(t).strip()[:40] for t in (body.get("tags") or []) if str(t).strip()][:10],
-            "group": str(body.get("group") or "")[:40], "inbox": str(body.get("inbox") or "")[:200]}
+            "group": str(body.get("group") or "")[:40], "inbox": str(body.get("inbox") or "")[:200],
+            **({"why": str(body["why"])[:300]} if body.get("why") else {})}  # why an agent wants to follow someone
     cur = db.execute("INSERT INTO posts(account, payload, hash, author, due, created, meta, status) VALUES (?,?,?,?,?,?,?,?)",
                      (acc["id"], json.dumps(post, ensure_ascii=False), digest(post), author, due, time.time(),
                       json.dumps(meta, ensure_ascii=False), status))
