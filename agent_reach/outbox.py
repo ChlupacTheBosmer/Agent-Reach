@@ -1030,7 +1030,7 @@ LI_POSTED = r"""/post successful|view post|příspěvek byl úspěšně|zobrazit
 
 
 #: the video editor's Thumbnail button, the panel's "Add video thumbnail" (opens the file chooser) and its Add
-LI_THUMB = r"""[...document.querySelectorAll('button')].filter(e => e.offsetParent !== null).find(b => /^(thumbnail|miniatura|náhled)$/i.test(b.getAttribute('aria-label') || ''))"""
+LI_THUMB = r"""[...document.querySelectorAll('button')].filter(e => e.offsetParent !== null).find(b => /^(video thumbnail|thumbnail|miniatura videa|miniatura|náhled)$/i.test((b.getAttribute('aria-label') || b.innerText || '').trim()))"""  # a page's editor says "Video thumbnail"
 LI_THUMB_PICK = r"""[...document.querySelectorAll('button, a, label, [role=button]')].filter(e => e.offsetParent !== null).find(b => /^(add video thumbnail|change video thumbnail|přidat miniaturu videa|změnit miniaturu videa)$/i.test((b.innerText || '').trim()))"""
 LI_THUMB_ADD = r"""[...document.querySelectorAll('button')].filter(e => e.offsetParent !== null).find(b => /^(add|přidat)$/i.test((b.innerText || '').trim()))"""
 
