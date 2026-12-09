@@ -391,6 +391,8 @@ def _look_step(tab, name: str, arg, tmp: Path):
         return tab.js(arg)
     if name == "click":
         return tab.click(arg)
+    if name == "drag":
+        return tab.drag(arg[0], arg[1])
     if name == "upload":
         files = _download([{"url": u} for u in arg[1]], tmp)
         tab.upload(arg[0], [f["path"] for f in files])
