@@ -562,6 +562,9 @@ def test_business_suite_accounts_borrow_a_facebook_login(db, monkeypatch, home_c
                           "options": {"cover": "https://app/c.jpg"}})
     with pytest.raises(core.Refused, match="not read yet"):
         insights.collect_account(db, ig["id"])
+    from agent_reach.publisher import proxies
+    with pytest.raises(core.Refused, match="goes out the way its Facebook login"):
+        proxies.assign(db, ig["id"], "anything", "petr")
     # removing it never deletes the Facebook login's browser home
     core.home(fb["id"]).mkdir(parents=True)
     core.delete_account(db, ig["id"], "petr")

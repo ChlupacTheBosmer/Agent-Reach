@@ -1297,7 +1297,9 @@ def _mbs_button(pattern: str, where: str = "") -> str:
 
 MBS_ADD_MEDIA = _mbs_button("^(přidat fotku/video|add photo/video)$")
 MBS_ADD_VIDEO = _mbs_button("^(přidání videa|přidat video|add video)$")
-MBS_ADD_COVER = _mbs_button("^(nahrát obrázek|upload image)$")
+MBS_ADD_COVER = _mbs_button("^(nahrát obrázek|upload image)$")  # the thumbnail section's tab
+#: inside that tab, the link that opens the file chooser
+MBS_COVER_LINK = r"""[...document.querySelectorAll('a')].filter(a => a.offsetParent !== null).find(a => /^(nahrát obrázek|upload image)$/i.test((a.innerText || '').trim()))"""
 MBS_REMOVE = r"""[...document.querySelectorAll('[role=button], button')].filter(b => b.offsetParent !== null && /^(odebrat fotku|odebrat video|odstranit|remove photo|remove video|remove)$/i.test((b.innerText || b.getAttribute('aria-label') || '').replace(/[​\s]+/g, ' ').trim())).length"""
 MBS_NEXT = _mbs_button("^(další|next)$", "b.getBoundingClientRect().y > 600")
 MBS_SHARE_NOW = _mbs_button("^(sdílet nyní|share now)$")
@@ -1366,10 +1368,13 @@ def business_suite(d: dict, send: bool) -> str:
         if cover:
             if not reel:
                 raise SystemExit("a cover picture goes with a reel; nothing was posted")
-            if not tab.js(f"!!({MBS_ADD_COVER})"):
+            if not tab.wait(MBS_ADD_COVER, 180):  # the thumbnail choices appear once the video is processed
                 raise SystemExit("no 'Upload image' for the reel's cover in Meta Business Suite; nothing was posted")
-            tab.choose(MBS_ADD_COVER, [cover])
-            time.sleep(6)
+            tab.click(MBS_ADD_COVER)
+            if not tab.wait(MBS_COVER_LINK, 20):
+                raise SystemExit("the reel's 'Upload image' tab shows no upload link; nothing was posted")
+            tab.choose(MBS_COVER_LINK, [cover])
+            time.sleep(8)
         if d["text"]:
             tab.click(MBS_TEXT)
             time.sleep(1)
