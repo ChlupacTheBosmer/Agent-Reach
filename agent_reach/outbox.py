@@ -39,7 +39,8 @@ KINDS = ("facebook-group-post", "facebook-page-post", "facebook-post", "facebook
          "linkedin-message", "linkedin-connect",
          "twitter-post", "twitter-reply", "bluesky-post", "bluesky-reply", "bluesky-message",
          "instagram-post", "instagram-reel",
-         "facebook-comment-reply", "instagram-comment-reply", "linkedin-comment-reply")
+         "facebook-comment-reply", "instagram-comment-reply", "linkedin-comment-reply",
+         "bluesky-follow", "instagram-follow")
 HOSTS = {"facebook": "facebook.com", "linkedin": "linkedin.com", "twitter": "x.com", "bluesky": "bsky.app",
          "instagram": "instagram.com"}
 FIELDS = ("kind", "target", "expected_name", "status", "created", "result")
@@ -104,7 +105,7 @@ def weight(text: str, kind: str) -> int:
 def validate(d: dict) -> None:
     if d["kind"] not in KINDS:
         raise SystemExit(f"unknown kind {d['kind']!r}; one of {', '.join(KINDS)}")
-    if not d["text"].strip() and d["kind"] != "linkedin-connect":  # a connection request may go without a note
+    if not d["text"].strip() and d["kind"] != "linkedin-connect" and not d["kind"].endswith("-follow"):  # a connection request may go without a note
         raise SystemExit("the draft has no text")
     if not d["expected_name"]:
         raise SystemExit("expected_name is required: the name the page must show, so nothing goes to the wrong place")
@@ -321,6 +322,58 @@ def _finish_upload(tab: "Tab", seconds: float = 900) -> bool:
         time.sleep(3)
     return False
 POST_READY = f"(() => {{ const b = {POST_BUTTON}; return !!b && b.getAttribute('aria-disabled') !== 'true'; }})()"
+
+
+def bluesky_follow(d: dict, send: bool) -> str:
+    """Follow a Bluesky account (a follow record in our repository)."""
+    from agent_reach.runtime import pacing
+    pacing.before("bluesky")
+    handle = d["expected_name"]
+    sess = _bsky_session()
+    token = sess["accessJwt"]
+    prof = _bsky("GET", f"app.bsky.actor.getProfile?actor={handle}", token=token)
+    if (prof.get("viewer") or {}).get("following"):
+        return f"already following @{prof['handle']}"
+    if prof.get("did") == sess["did"]:
+        raise SystemExit("that is this account itself")
+    if not send:
+        return f"check ok: @{prof['handle']} ({prof.get('displayName') or 'no name'}) found, not followed yet; nothing done"
+    _bsky("POST", "com.atproto.repo.createRecord", {"repo": sess["did"], "collection": "app.bsky.graph.follow", "record": {
+        "$type": "app.bsky.graph.follow", "subject": prof["did"], "createdAt": dt.datetime.now(dt.timezone.utc).isoformat()}}, token=token)
+    return f"followed @{prof['handle']}: https://bsky.app/profile/{prof['handle']}"
+
+
+#: the profile header's follow button, and the states that mean "already following" (Czech and English screens)
+IG_FOLLOW = r"""[...document.querySelectorAll('header button, header [role=button]')].filter(b => b.offsetParent !== null).find(b => /^(follow|follow back|sledovat|sledovat (taky|také|zpět))$/i.test((b.innerText || '').trim()))"""
+IG_FOLLOWING = r"""[...document.querySelectorAll('header button, header [role=button]')].some(b => b.offsetParent !== null && /^(following|requested|sleduji|sledujete|sledováno|požádáno|žádost odeslána)$/i.test((b.innerText || '').trim()))"""
+IG_MISSING = r"""/sorry, this page isn't available|tato stránka není k dispozici|stránka není dostupná/i.test(document.body.innerText)"""
+
+
+def instagram_follow(d: dict, send: bool) -> str:
+    """Follow an Instagram profile from its own page (the account's own login, never Business Suite)."""
+    handle = d["expected_name"]
+    tab = Tab(d["target"], "instagram")
+    try:
+        tab.wait("document.readyState === 'complete'", 40)
+        time.sleep(5)
+        if "/accounts/login" in (tab.js("location.href") or ""):
+            raise SystemExit("the Instagram login is not signed in; nothing was done")
+        if tab.js(IG_MISSING):
+            raise SystemExit(f"there is no Instagram account @{handle}")
+        if f"/{handle.lower()}/" not in (tab.js("location.pathname") or "").lower():
+            raise SystemExit(f"the page is not @{handle}'s profile; nothing was done")
+        if not tab.wait(f"({IG_FOLLOWING}) || !!({IG_FOLLOW})", 30):
+            raise SystemExit(f"@{handle}'s profile shows no Follow button; nothing was done")
+        if tab.js(IG_FOLLOWING):
+            return f"already following @{handle}"
+        if not send:
+            return f"check ok: @{handle} found, Follow button ready; nothing done"
+        tab.click(IG_FOLLOW)
+        if not tab.wait(IG_FOLLOWING, 30):
+            raise unknown(f"Instagram did not show Following on @{handle}'s profile after the click")
+        return f"followed @{handle}: {d['target']}"
+    finally:
+        tab.close()
 
 
 def unknown(why: str) -> SystemExit:
@@ -1481,6 +1534,7 @@ def business_suite(d: dict, send: bool) -> str:
 
 SENDERS = {"facebook-group-post": facebook_group_post, "linkedin-post": linkedin_post, "linkedin-page-post": linkedin_post, "facebook-page-post": facebook_group_post, "facebook-post": facebook_group_post,
            "instagram-post": instagram, "instagram-reel": instagram,
+           "bluesky-follow": bluesky_follow, "instagram-follow": instagram_follow,
            "facebook-comment-reply": comment_reply, "instagram-comment-reply": comment_reply, "linkedin-comment-reply": comment_reply,
            "facebook-message": facebook_message,
            "linkedin-message": linkedin, "linkedin-connect": linkedin,

@@ -22,7 +22,8 @@ NETWORKS = {
     "bluesky": {"route": "api", "kinds": {
         "bluesky-post": {"text": 300, "images": 4, "target": "own", "media": "image or video", "options": ["first_comment"]},
         "bluesky-reply": {"text": 300, "images": 4, "target": "post"},
-        "bluesky-message": {"text": 1000, "images": 0, "target": "person"}}},
+        "bluesky-message": {"text": 1000, "images": 0, "target": "person"},
+        "bluesky-follow": {"text": 0, "images": 0, "target": "account", "action": "follow"}}},
     "twitter": {"route": "browser", "kinds": {
         "twitter-post": {"text": 280, "images": 4, "target": "own", "media": "image or video", "options": ["first_comment"]},
         "twitter-reply": {"text": 280, "images": 1, "target": "post"}}},
@@ -37,7 +38,8 @@ NETWORKS = {
     "instagram": {"route": "browser", "kinds": {
         "instagram-post": {"text": 2200, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment", "cover", "collaborators"]},
         "instagram-reel": {"text": 2200, "images": 1, "min_media": 1, "target": "own", "media": "video", "options": ["first_comment", "cover", "collaborators"]},
-        "instagram-comment-reply": {"text": 2200, "images": 0, "target": "comment"}}},
+        "instagram-comment-reply": {"text": 2200, "images": 0, "target": "comment"},
+        "instagram-follow": {"text": 0, "images": 0, "target": "account", "action": "follow"}}},
     "linkedinpage": {"route": "browser", "kinds": {
         "linkedin-page-post": {"text": 3000, "images": 9, "target": "own", "media": "image, video or document", "options": ["first_comment", "document_title", "cover"]},
         "linkedin-comment-reply": {"text": 1250, "images": 0, "target": "comment"}}},
@@ -340,6 +342,17 @@ def normalize(db, body: dict) -> dict:
     if kind not in net["kinds"]:
         raise Refused(f"{acc['network']} supports {', '.join(net['kinds'])}")
     spec = net["kinds"][kind]
+    if spec.get("action"):  # following another account: allowed per account by its owner (actions.py)
+        from . import actions
+        if actions.level(acc, spec["action"]) == "off":
+            raise Refused(f"agents may not {spec['action']} with {acc['label']}: its owner switches it on in the app (Settings, Accounts)")
+        if acc.get("via"):
+            raise Refused(f"{acc['label']} posts through Meta Business Suite, which cannot {spec['action']}: use the account's own login")
+        url, handle = actions.target(acc["network"], body.get("target") or body.get("expected_name"))
+        post = {"account": acc["id"], "kind": kind, "target": url, "expected_name": handle, "text": "", "media": [], "options": {}}
+        from agent_reach import outbox
+        outbox.validate({**post, "status": "", "created": "", "result": ""})
+        return post
     if acc.get("via"):
         if kind not in VIA[acc["via"]].get(acc["network"], ()):
             raise Refused(f"{kind} cannot go through Meta Business Suite; it takes {', '.join(sorted(VIA[acc['via']].get(acc['network'], ())))}")
@@ -492,18 +505,24 @@ def enqueue(db, body: dict, actor: str) -> dict:
         raise Refused(f"account {acc['label']} is not ready ({acc['status']}): set it up on the accounts page and press Check")
     if acc["route"] == "browser" and not acc["proxy"]:
         raise Refused("this browser account has no proxy; it never posts from the server's own address")
-    due = time.time()
+    due, status = time.time(), "queued"
     if body.get("at"):
         import datetime as dt
         due = dt.datetime.fromisoformat(str(body["at"]).replace("Z", "+00:00")).timestamp()
+    action = NETWORKS[acc["network"]]["kinds"][post["kind"]].get("action")
+    if action:  # never at a chosen time: the next free slot of the account; 'ask' waits for a person's approval
+        from . import actions
+        actions.refuse_repeat(db, post)
+        due = actions.next_slot(db, acc["id"], acc["network"])
+        status = "proposed" if actions.level(acc, action) == "ask" else "queued"
     # app metadata, outside the confirmed content: tags, the group of per-network variants, the inbox item answered
     meta = {"tags": [str(t).strip()[:40] for t in (body.get("tags") or []) if str(t).strip()][:10],
             "group": str(body.get("group") or "")[:40], "inbox": str(body.get("inbox") or "")[:200]}
-    cur = db.execute("INSERT INTO posts(account, payload, hash, author, due, created, meta) VALUES (?,?,?,?,?,?,?)",
+    cur = db.execute("INSERT INTO posts(account, payload, hash, author, due, created, meta, status) VALUES (?,?,?,?,?,?,?,?)",
                      (acc["id"], json.dumps(post, ensure_ascii=False), digest(post), author, due, time.time(),
-                      json.dumps(meta, ensure_ascii=False)))
+                      json.dumps(meta, ensure_ascii=False), status))
     store.log(db, actor, "post.queue", {"id": cur.lastrowid, "author": author, "account": acc["id"], "kind": post["kind"],
-                                        "hash": digest(post), "due": due})
+                                        "hash": digest(post), "due": due, "status": status})
     return get_post(db, cur.lastrowid)
 
 
@@ -515,9 +534,9 @@ def get_post(db, post_id: int) -> dict:
 
 
 def cancel(db, post_id: int, actor: str) -> dict:
-    n = db.execute("UPDATE posts SET status='cancelled', finished=? WHERE id=? AND status='queued'", (time.time(), post_id)).rowcount
+    n = db.execute("UPDATE posts SET status='cancelled', finished=? WHERE id=? AND status IN ('queued','proposed')", (time.time(), post_id)).rowcount
     if not n:
-        raise Refused("only a queued post can be cancelled")
+        raise Refused("only a queued post (or a proposed follow) can be cancelled")
     store.log(db, actor, "post.cancel", {"id": post_id})
     return get_post(db, post_id)
 
@@ -755,7 +774,7 @@ def run_due(db, now=None) -> dict | None:
     db.execute("UPDATE posts SET status=?, result=?, finished=? WHERE id=?",
                (status, out.get("result") or out.get("error") or "", time.time(), row["id"]))
     store.log(db, "publisher", f"post.{status}", {"id": row["id"], **out})
-    if status == "sent":
+    if status == "sent" and not NETWORKS[account(db, post["account"])["network"]]["kinds"][post["payload"]["kind"]].get("action"):
         from . import insights
         insights.mark_sent(db, get_post(db, row["id"]), str(out.get("result") or ""))
     return get_post(db, row["id"])

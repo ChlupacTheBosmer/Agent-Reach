@@ -655,3 +655,39 @@ def test_leftover_account_browser_is_ended(db):
     core._end_leftovers()
     assert left.wait(15) is not None and other.poll() is None
     other.kill()
+
+
+def test_follow_needs_the_owners_permission_and_is_paced(db):
+    from agent_reach.publisher import actions
+    import datetime as dt
+    acc = _bluesky(db)
+    follow = {"account": acc["id"], "kind": "bluesky-follow", "target": "@uni.bsky.social"}
+    with pytest.raises(core.Refused, match="its owner switches it on"):
+        core.preview(db, follow)
+    actions.set_allow(db, acc["id"], {"follow": "ask"}, "petr")
+    prev = core.preview(db, follow)
+    assert prev["post"]["target"] == "https://bsky.app/profile/uni.bsky.social" and prev["post"]["expected_name"] == "uni.bsky.social"
+    p = core.enqueue(db, {**follow, "confirm": prev["hash"], "author": "Claude", "at": "2020-01-01T00:00:00+00:00"}, "claude")
+    assert p["status"] == "proposed"  # 'ask': waits for a person
+    with pytest.raises(core.Refused, match="already followed or on the way"):
+        core.enqueue(db, {**follow, "confirm": prev["hash"], "author": "Claude"}, "claude")
+    assert core.run_due(db, now=time.time() + 10 * 86400) is None  # a proposal never runs
+    p = actions.approve(db, p["id"], "petr")
+    local = dt.datetime.fromtimestamp(p["due"], actions.TZ)
+    assert p["status"] == "queued" and p["due"] > time.time() and actions.FOLLOW_HOURS[0] <= local.hour < actions.FOLLOW_HOURS[1]
+    actions.set_allow(db, acc["id"], {"follow": "on"}, "petr")
+    other = {**follow, "target": "https://bsky.app/profile/lab.bsky.social"}
+    q = core.enqueue(db, {**other, "confirm": core.preview(db, other)["hash"], "author": "Claude"}, "claude")
+    assert q["status"] == "queued" and q["due"] - p["due"] >= actions.GAP["bluesky"][0]
+    assert core.cancel(db, q["id"], "petr")["status"] == "cancelled"
+    with pytest.raises(core.Refused, match="one of off, ask, on"):
+        actions.set_allow(db, acc["id"], {"follow": "yes"}, "petr")
+
+
+def test_follow_not_through_business_suite(db):
+    from agent_reach.publisher import actions
+    fb = core.create_account(db, {"network": "facebook", "label": "Petr", "owner": "petr", "proxy": "http://u:p@fb.example:8000"}, "petr")
+    ig = core.create_account(db, {"network": "instagram", "label": "V4AIR Instagram", "owner": "V4AIR", "handle": "v4_air",
+                                  "via": "business-suite", "home": fb["id"]}, "petr")
+    with pytest.raises(core.Refused, match="Meta Business Suite"):
+        actions.set_allow(db, ig["id"], {"follow": "on"}, "petr")

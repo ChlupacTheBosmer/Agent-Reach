@@ -19,7 +19,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import core, insights, proxies, store
+from . import actions, core, insights, proxies, store
 
 MAX_SKEW = 300
 MAX_BODY = 1_000_000
@@ -57,6 +57,9 @@ ROUTES = [
     ("POST", r"/v1/accounts/([\w-]+)/delete", lambda db, b, a, m: core.delete_account(db, m[1], a)),
     ("POST", r"/v1/accounts/([\w-]+)/groups", lambda db, b, a, m: core.groups(db, m[1], a)),
     ("POST", r"/v1/accounts/([\w-]+)/people", lambda db, b, a, m: core.linkedin_read(db, m[1], "people", b, a)),
+    ("POST", r"/v1/accounts/([\w-]+)/allow", lambda db, b, a, m: actions.set_allow(db, m[1], b, a)),
+    ("POST", r"/v1/accounts/([\w-]+)/search", lambda db, b, a, m: actions.search(db, m[1], b, a)),
+    ("POST", r"/v1/posts/(\d+)/approve", lambda db, b, a, m: actions.approve(db, int(m[1]), a)),
     ("POST", r"/v1/accounts/([\w-]+)/page-look", lambda db, b, a, m: core.linkedin_read(db, m[1], "page_look", b, a)),
     ("POST", r"/v1/accounts/([\w-]+)/connections", lambda db, b, a, m: core.linkedin_read(db, m[1], "connections", b, a)),
     ("POST", r"/v1/accounts/([\w-]+)/view/start", lambda db, b, a, m: core.view_start(db, m[1], a)),

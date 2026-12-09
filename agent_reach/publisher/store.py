@@ -57,7 +57,8 @@ MIGRATIONS = [("posts", "meta", "TEXT NOT NULL DEFAULT '{}'"), ("posts", "url", 
               ("proxies", "shared", "INTEGER NOT NULL DEFAULT 0"),  # a member's tunnel the whole team may give to accounts
               # via 'business-suite': posted through Meta Business Suite, in the browser home of the Facebook login
               # (another account, `home`) that manages the Page and its linked Instagram; '' = the network's own site
-              ("accounts", "via", "TEXT NOT NULL DEFAULT ''"), ("accounts", "home", "TEXT NOT NULL DEFAULT ''")]  # a member's tunnel the whole team may give to accounts
+              ("accounts", "via", "TEXT NOT NULL DEFAULT ''"), ("accounts", "home", "TEXT NOT NULL DEFAULT ''"),
+              ("accounts", "allow", "TEXT NOT NULL DEFAULT '{}'")]  # what agents may do with it: {"follow": off|ask|on} (actions.py)  # a member's tunnel the whole team may give to accounts
 
 
 def data_dir() -> Path:

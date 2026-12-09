@@ -322,8 +322,10 @@ def publish(payload: dict, send: bool = True) -> dict:
         cfg = Config(read_only=True)
         if not cfg.get("bluesky_handle") or not cfg.get("bluesky_app_password"):
             raise SystemExit("this Bluesky account has no app password yet: enter it on the accounts page")
-    site = post["kind"].split("-")[0] + ":write"
-    gap, extra, cap = outbox.WRITE_LIMITS[site]
+    # follows have their own budget (the queue already spaces them, see actions.py); posts keep theirs
+    follow = post["kind"].endswith("-follow")
+    site = post["kind"].split("-")[0] + (":follow" if follow else ":write")
+    gap, extra, cap = (300, 120, 30) if follow else outbox.WRITE_LIMITS[site]
     pacing.LIMITS.setdefault(site, (gap, extra, cap))
     with tempfile.TemporaryDirectory(dir=str(Path.home())) as tmp:
         d["media"] = _download(post.get("media") or [], Path(tmp))
@@ -337,6 +339,24 @@ def publish(payload: dict, send: bool = True) -> dict:
         if (post.get("options") or {}).get("first_comment"):
             result += _first_comment(post, result, send)
         return {"ok": True, "result": result}
+
+
+def search(payload: dict) -> dict:
+    """Instagram profiles for a query: one profile for an @handle, else the authors of the keyword results
+    (each hit is one paced page view)."""
+    from agent_reach.channels.instagram import InstagramChannel
+    ch, q, limit = InstagramChannel(), payload["query"], int(payload.get("limit") or 5)
+    if q.startswith("@"):
+        items = ch._page_profile(username=q[1:], timeout=120)
+        return {"ok": True, "result": [{"handle": i["author"], "name": i.get("title") or "", "bio": (i.get("raw") or {}).get("bio", "")[:300],
+                                         "followers": (i.get("raw") or {}).get("followers", ""), "url": i["url"]} for i in items]}
+    seen, out = set(), []
+    for i in ch._page_search(query=q, limit=limit, timeout=300):
+        if i.get("author") and i["author"].lower() not in seen:
+            seen.add(i["author"].lower())
+            out.append({"handle": i["author"], "name": "", "bio": "", "found_in": i["url"], "post": (i.get("text") or "")[:200],
+                        "url": f"https://www.instagram.com/{i['author']}/"})
+    return {"ok": True, "result": out}
 
 
 def rehearse(payload: dict) -> dict:
@@ -397,8 +417,8 @@ def main() -> int:
     step = {"configure": configure, "check": check, "publish": publish, "groups": groups,
             "open": open_view, "close": close_browser, "collect": collect,
             "people": people, "connections": connections, "page_look": page_look,
-            "rehearse": rehearse, "look": look}.get(command)
-    browser_step = network() not in ("bluesky", "") and command in ("check", "publish", "groups", "collect", "people", "connections", "page_look", "rehearse", "look")
+            "rehearse": rehearse, "look": look, "search": search}.get(command)
+    browser_step = network() not in ("bluesky", "") and command in ("check", "publish", "groups", "collect", "people", "connections", "page_look", "rehearse", "look", "search")
     try:
         if network() not in ("bluesky", ""):
             setup_home()
