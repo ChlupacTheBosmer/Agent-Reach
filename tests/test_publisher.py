@@ -569,3 +569,23 @@ def test_business_suite_accounts_borrow_a_facebook_login(db, monkeypatch, home_c
     core.home(fb["id"]).mkdir(parents=True)
     core.delete_account(db, ig["id"], "petr")
     assert core.home(fb["id"]).exists()
+
+
+def test_video_covers_by_network(db, home_calls):
+    fb = core.create_account(db, {"network": "facebook", "label": "Petr Chlup", "owner": "Petr", "proxy": "http://u:p@fb.example:8000"}, "petr")
+    page = core.create_account(db, {"network": "facebookpage", "label": "V4 AI Researchers Meetup", "owner": "V4AIR", "handle": "V4AIRmeetup",
+                                    "via": "business-suite", "home": fb["id"]}, "petr")
+    li = core.create_account(db, {"network": "linkedin", "label": "Petr Chlup", "owner": "Petr", "handle": "petr", "proxy": "http://u:p@li.example:8000"}, "petr")
+    bsky = _bluesky(db)
+    for a in (page, li):
+        db.execute("UPDATE accounts SET status='ok' WHERE id=?", (a["id"],))
+    mp4, png = {"url": "https://app/media/videos/a.mp4"}, {"url": "https://app/media/photos/b.png"}
+    cover = {"cover": "https://app/media/photos/c.jpg"}
+    assert core.preview(db, {"account": page["id"], "kind": "facebook-page-post", "text": "Hi", "media": [mp4], "options": cover})["post"]["options"] == cover
+    assert core.preview(db, {"account": li["id"], "kind": "linkedin-post", "text": "Hi", "media": [mp4], "options": cover})["post"]["options"] == cover
+    with pytest.raises(core.Refused, match="single video"):
+        core.preview(db, {"account": page["id"], "kind": "facebook-page-post", "text": "Hi", "media": [mp4, png], "options": cover})
+    with pytest.raises(core.Refused, match="takes no cover"):
+        core.preview(db, {"account": bsky["id"], "kind": "bluesky-post", "text": "Hi", "media": [mp4], "options": cover})
+    with pytest.raises(core.Refused, match="goes with a video"):
+        core.preview(db, {"account": li["id"], "kind": "linkedin-post", "text": "Hi", "media": [png], "options": cover})

@@ -31,17 +31,17 @@ NETWORKS = {
         "facebook-comment-reply": {"text": 2000, "images": 0, "target": "comment"},
         "facebook-message": {"text": 2000, "images": 0, "target": "person"}}},
     "facebookpage": {"route": "browser", "kinds": {
-        "facebook-page-post": {"text": 5000, "images": 10, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment"]},
+        "facebook-page-post": {"text": 5000, "images": 10, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment", "cover"]},
         "facebook-comment-reply": {"text": 2000, "images": 0, "target": "comment"}}},
     "instagram": {"route": "browser", "kinds": {
         "instagram-post": {"text": 2200, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment", "cover"]},
         "instagram-reel": {"text": 2200, "images": 1, "min_media": 1, "target": "own", "media": "video", "options": ["first_comment", "cover"]},
         "instagram-comment-reply": {"text": 2200, "images": 0, "target": "comment"}}},
     "linkedinpage": {"route": "browser", "kinds": {
-        "linkedin-page-post": {"text": 3000, "images": 9, "target": "own", "media": "image, video or document", "options": ["first_comment", "document_title"]},
+        "linkedin-page-post": {"text": 3000, "images": 9, "target": "own", "media": "image, video or document", "options": ["first_comment", "document_title", "cover"]},
         "linkedin-comment-reply": {"text": 1250, "images": 0, "target": "comment"}}},
     "linkedin": {"route": "browser", "kinds": {
-        "linkedin-post": {"text": 3000, "images": 9, "target": "own", "media": "image, video or document", "options": ["first_comment", "document_title"]},
+        "linkedin-post": {"text": 3000, "images": 9, "target": "own", "media": "image, video or document", "options": ["first_comment", "document_title", "cover"]},
         "linkedin-comment-reply": {"text": 1250, "images": 0, "target": "comment"},
         "linkedin-message": {"text": 2000, "images": 0, "target": "thread"},
         "linkedin-connect": {"text": 300, "images": 0, "target": "person", "text_optional": True}}},
@@ -321,8 +321,8 @@ def normalize(db, body: dict) -> dict:
             raise Refused(f"{kind} cannot go through Meta Business Suite; it takes {', '.join(sorted(VIA[acc['via']].get(acc['network'], ())))}")
         if (body.get("options") or {}).get("first_comment"):
             raise Refused("a first comment is not available through Meta Business Suite yet; leave it empty")
-        if (body.get("options") or {}).get("cover") and kind != "instagram-reel":
-            raise Refused("through Meta Business Suite a cover picture goes with a reel only")
+        if (body.get("options") or {}).get("cover") and kind == "instagram-post":
+            raise Refused("through Meta Business Suite a cover picture goes with a reel only (one video, kind instagram-reel)")
     text = (body.get("text") or "").strip()
     if not text and spec["text"] and not spec.get("text_optional"):
         raise Refused("the post has no text")
@@ -364,6 +364,8 @@ def normalize(db, body: dict) -> dict:
         if not target or not expected:
             raise Refused(f"{kind} needs a target ({spec['target']}) and the exact name the page shows")
     allowed = set(spec.get("options", []))
+    if (body.get("options") or {}).get("cover") and "cover" not in allowed:
+        raise Refused(f"{kind} takes no cover picture (the network has no custom thumbnail for it here)")
     options = {k: str(v).strip() for k, v in (body.get("options") or {}).items() if k in allowed and str(v).strip()}
     limit = COMMENT_LIMIT.get(acc["network"], spec["text"])
     if options.get("first_comment") and len(options["first_comment"]) > limit:
@@ -371,6 +373,8 @@ def normalize(db, body: dict) -> dict:
     if options.get("cover"):  # a picture shown for the video in the grid, instead of its first frame
         if not video or ext(media[0]) != "mp4":
             raise Refused("a cover picture goes with a video (the first file)")
+        if kind == "facebook-page-post" and (len(media) != 1 or not acc.get("via")):
+            raise Refused("on a Facebook Page a cover picture goes with a single video, posted through Meta Business Suite")
         if urlsplit(options["cover"]).scheme != "https" or options["cover"].lower().split("?")[0].rsplit(".", 1)[-1] not in ("jpg", "jpeg", "png"):
             raise Refused("the cover must be a JPEG or PNG picture at an https address")
     if docs and not options.get("document_title"):

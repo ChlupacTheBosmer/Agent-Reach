@@ -1027,6 +1027,12 @@ LI_DOC_TITLE = r"""[...document.querySelectorAll('input')].filter(e => e.offsetP
 LI_POSTED = r"""/post successful|view post|příspěvek byl úspěšně|zobrazit příspěvek/i.test(document.body.innerText)"""
 
 
+#: the video editor's Thumbnail button, the panel's "Add video thumbnail" (opens the file chooser) and its Add
+LI_THUMB = r"""[...document.querySelectorAll('button')].filter(e => e.offsetParent !== null).find(b => /^(thumbnail|miniatura|náhled)$/i.test(b.getAttribute('aria-label') || ''))"""
+LI_THUMB_PICK = r"""[...document.querySelectorAll('button, a, label, [role=button]')].filter(e => e.offsetParent !== null).find(b => /^(add video thumbnail|change video thumbnail|přidat miniaturu videa|změnit miniaturu videa)$/i.test((b.innerText || '').trim()))"""
+LI_THUMB_ADD = r"""[...document.querySelectorAll('button')].filter(e => e.offsetParent !== null).find(b => /^(add|přidat)$/i.test((b.innerText || '').trim()))"""
+
+
 def _li_document(tab: "Tab", path: str, title: str) -> None:
     """LinkedIn's "Share a document": choose the PDF, give it a title, Done; ends back in the post editor."""
     _uncover(tab, LI_MORE, "LinkedIn's content types button")
@@ -1082,6 +1088,17 @@ def linkedin_post(d: dict, send: bool) -> str:
             if not tab.wait(LI_STEP_OPEN, 120):  # LinkedIn shows the files in a step of their own (Back / Next)
                 raise SystemExit("LinkedIn did not take the files (its media step did not open); nothing was posted")
             time.sleep(2)
+            if video and d.get("cover_path"):  # Editor > Thumbnail > Add video thumbnail > Add
+                if not tab.wait(LI_THUMB, 120):
+                    raise SystemExit("LinkedIn's video editor has no Thumbnail button; nothing was posted")
+                tab.click(LI_THUMB)
+                if not tab.wait(LI_THUMB_PICK, 20):
+                    raise SystemExit("LinkedIn's thumbnail panel did not open; nothing was posted")
+                tab.choose(LI_THUMB_PICK, [d["cover_path"]])
+                if not tab.wait(f"(() => {{ const b = {LI_THUMB_ADD}; return !!b && !b.disabled; }})()", 60):
+                    raise SystemExit("LinkedIn did not take the thumbnail picture; nothing was posted")
+                tab.click(LI_THUMB_ADD)
+                time.sleep(3)
             end = time.monotonic() + (600 if video else 60)  # the media step's Next waits for a video to load
             while time.monotonic() < end:
                 if tab.js(f"!!({LI_BOX})") and not tab.js(f"!!({LI_STEP_OPEN})"):
@@ -1126,7 +1143,7 @@ def linkedin_post(d: dict, send: bool) -> str:
             tab.key("Escape")
             time.sleep(1)
             tab.click(r"""[...document.querySelectorAll('[role=alertdialog] button, [role=dialog] button, button')].find(b => /^(discard|zahodit|zrušit)$/i.test((b.innerText || '').trim()))""")
-            what = " and document" if document else " and video" if video else " and photos" if images else ""
+            what = " and document" if document else (" and video with thumbnail" if d.get("cover_path") else " and video") if video else " and photos" if images else ""
             return f"check ok: editor opened as {d['expected_name']}, text{what} in, Post ready; discarded, nothing posted"
         tab.click(LI_POST)
         if not tab.wait(f"!({LI_BOX})", 120):
@@ -1344,8 +1361,9 @@ def business_suite(d: dict, send: bool) -> str:
     acc = json.loads(os.environ.get("PUBLISHER_ACCOUNT_JSON") or "{}")
     instagram = d["kind"].startswith("instagram")
     asset = (acc.get("handle") if instagram else acc.get("label")) or d["expected_name"]
-    reel = d["kind"] == "instagram-reel"
     files = [m["path"] for m in d.get("media") or []]
+    # a single video on the Page is a reel too (Facebook turns every video into one); reels take a cover
+    reel = d["kind"] == "instagram-reel" or (d["kind"] == "facebook-page-post" and len(files) == 1 and _is_video(d["media"][0]))
     cover = d.get("cover_path")
     tab = Tab(MBS_REEL if reel else MBS_POST, "facebook")
     try:
