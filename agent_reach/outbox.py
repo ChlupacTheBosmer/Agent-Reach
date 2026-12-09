@@ -1049,9 +1049,10 @@ LI_AUTHOR = f"""(() => {{ const name = NAME; let e = ({LI_BOX});
 LI_POST = f"""[...((({LI_DIALOG}) || document.createElement('div')).querySelectorAll('button'))].find(b => /^(post|zveřejnit|publikovat)$/i.test((b.innerText || '').trim()))"""
 
 
-#: the composer's row of content types is folded behind this button; "Document" is a link in that row
-LI_MORE = f"""[...((({LI_DIALOG}) || document.createElement('div')).querySelectorAll('button[aria-label]'))].find(b => /^(expand content types|rozbalit typy obsahu)/i.test(b.getAttribute('aria-label')))"""
-LI_DOCUMENT = r"""[...document.querySelectorAll('a[aria-label], button[aria-label]')].filter(e => e.offsetParent !== null).find(b => /^(document|dokument)$/i.test(b.getAttribute('aria-label')))"""
+#: the composer's row of content types is folded behind this button ("More" in a page's editor); "Document" ("Add a
+#: document" for a page) is a link or button in that row
+LI_MORE = f"""[...((({LI_DIALOG}) || document.createElement('div')).querySelectorAll('button[aria-label]'))].find(b => /^(expand content types|rozbalit typy obsahu|more$|další$)/i.test(b.getAttribute('aria-label')))"""
+LI_DOCUMENT = r"""[...document.querySelectorAll('a[aria-label], button[aria-label]')].filter(e => e.offsetParent !== null).find(b => /^(document|dokument|add a document|přidat dokument)$/i.test(b.getAttribute('aria-label')))"""
 LI_CHOOSE = r"""[...document.querySelectorAll('button, label, a')].filter(e => e.offsetParent !== null).find(b => /^(choose file|vybrat soubor|zvolit soubor)$/i.test((b.innerText || '').trim()))"""
 LI_DOC_TITLE = r"""[...document.querySelectorAll('input')].filter(e => e.offsetParent !== null).find(i => /title|název|titul/i.test(i.getAttribute('aria-label') || i.placeholder || ''))"""
 LI_POSTED = r"""/post successful|view post|příspěvek byl úspěšně|zobrazit příspěvek/i.test(document.body.innerText)"""
