@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import store
@@ -583,6 +584,34 @@ def _claim(account_id: str, seconds: float, wait: float = 1200) -> None:
         time.sleep(2)
     if stale:  # someone left a login view open: save that account's cookies and close its browser
         _run_job(stale, "close", {}, 120)
+    if holder != account_id:
+        _end_leftovers()
+
+
+def _end_leftovers() -> None:
+    """Nobody holds the browser, yet one may still run (a job whose close did not finish). Every browser in this pod is an
+    account's own, so whatever is left is ended; otherwise the next account finds the shared port taken and fails."""
+    import signal
+    homes = f"--user-data-dir={store.data_dir() / 'accounts'}/".encode()
+    def left() -> list[int]:
+        pids = []
+        for f in Path("/proc").glob("[0-9]*/cmdline"):
+            try:
+                args = f.read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if any(x.startswith(homes) for x in args) and not any(x.startswith(b"--type=") for x in args):
+                pids.append(int(f.parent.name))
+        return pids
+    for pid in left():
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+    end = time.time() + 10
+    while left() and time.time() < end:
+        time.sleep(0.5)
+    for pid in left():
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
 
 
 def _release(account_id: str) -> None:

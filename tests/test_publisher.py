@@ -1,5 +1,7 @@
 """Fork: the publisher service (agent_reach/publisher)."""
 import json
+import os
+import sys
 import threading
 import time
 
@@ -622,3 +624,13 @@ def test_instagram_collaborators(db, home_calls):
     core.cancel(db, post["id"], "petr")
     with pytest.raises(core.Refused, match="not gone out"):
         core.set_collaborators(db, post["id"], {"collaborators": "prg.ai"}, "petr")
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc (Linux)")
+def test_leftover_account_browser_is_ended(db):
+    import subprocess as sp
+    left = sp.Popen([sys.executable, "-c", "import time; time.sleep(60)", f"--user-data-dir={store.data_dir() / 'accounts'}/x/profile"])
+    other = sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    core._end_leftovers()
+    assert left.wait(15) is not None and other.poll() is None
+    other.kill()

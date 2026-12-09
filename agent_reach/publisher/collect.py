@@ -364,7 +364,9 @@ def linkedin(acc: dict, known: dict, page: bool = False) -> dict:
     from agent_reach.backends.opencli import opencli_call
     rows = lambda x: x if isinstance(x, list) else (x or {}).get("data", []) if isinstance(x, dict) else []  # noqa: E731
     base = f"https://www.linkedin.com/company/{acc['handle']}/" if page else f"https://www.linkedin.com/in/{acc['handle']}/"
-    found = rows(opencli_call("linkedin", ["posts", "--profile-url", base, "--limit", "20"], timeout=240))
+    # OpenCLI's post reader takes personal profiles only; a company page's posts come from its own page below
+    # ponytail: page posts carry no counters; read them from the page admin's analytics if they are wanted
+    found = [] if page else rows(opencli_call("linkedin", ["posts", "--profile-url", base, "--limit", "20"], timeout=240))
     profile = {}
     if not page:
         a = (rows(opencli_call("linkedin", ["profile-analytics", "--profile-url", base], timeout=180)) or [{}])[0]
@@ -377,6 +379,8 @@ def linkedin(acc: dict, known: dict, page: bool = False) -> dict:
         time.sleep(5)
         urns = tab.js(LI_URNS) or []
         posts = []
+        if page:
+            found = [{} for _ in urns[:20]]
         for i, p in enumerate(found):
             url = p.get("url") or ""
             if not url and i < len(urns):  # the reader lists the same page in the same order
@@ -401,6 +405,9 @@ def linkedin(acc: dict, known: dict, page: bool = False) -> dict:
                 inbox.append({"id": "li:" + _id(p["url"], name, text), "type": "comment", "post_url": p["url"], "item_url": p["url"],
                               "author_handle": c["profile"].rstrip("/").rsplit("/", 1)[-1], "author_name": name, "text": text,
                               "created_at": li_when(c["lines"]), "mine": c["profile"].rstrip("/") == base.rstrip("/") or name == acc.get("label")})
+        # a page's admin notifications open only under its numeric id (the name leads to /company/unavailable)
+        if page and not acc["handle"].isdigit():
+            return {"inbox": inbox, "posts": posts, "profile": profile}
         tab.js("location.href = " + json.dumps(f"https://www.linkedin.com/company/{acc['handle']}/admin/notifications/all/" if page
                                                else "https://www.linkedin.com/notifications/"))
         time.sleep(2)
