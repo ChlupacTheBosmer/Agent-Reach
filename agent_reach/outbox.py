@@ -40,7 +40,7 @@ KINDS = ("facebook-group-post", "facebook-page-post", "facebook-post", "facebook
          "twitter-post", "twitter-reply", "bluesky-post", "bluesky-reply", "bluesky-message",
          "instagram-post", "instagram-reel",
          "facebook-comment-reply", "instagram-comment-reply", "linkedin-comment-reply",
-         "bluesky-follow", "instagram-follow")
+         "bluesky-follow", "instagram-follow", "instagram-story", "facebook-page-story")
 HOSTS = {"facebook": "facebook.com", "linkedin": "linkedin.com", "twitter": "x.com", "bluesky": "bsky.app",
          "instagram": "instagram.com"}
 FIELDS = ("kind", "target", "expected_name", "status", "created", "result")
@@ -105,7 +105,7 @@ def weight(text: str, kind: str) -> int:
 def validate(d: dict) -> None:
     if d["kind"] not in KINDS:
         raise SystemExit(f"unknown kind {d['kind']!r}; one of {', '.join(KINDS)}")
-    if not d["text"].strip() and d["kind"] != "linkedin-connect" and not d["kind"].endswith("-follow"):  # a connection request may go without a note
+    if not d["text"].strip() and d["kind"] != "linkedin-connect" and not d["kind"].endswith(("-follow", "-story")):  # a connection request may go without a note
         raise SystemExit("the draft has no text")
     if not d["expected_name"]:
         raise SystemExit("expected_name is required: the name the page must show, so nothing goes to the wrong place")
@@ -181,6 +181,21 @@ class Tab:
             self.cdp.call("Input.dispatchMouseEvent", {"type": kind, "x": box[0], "y": box[1], "button": "left",
                                                        "clickCount": 0 if kind == "mouseMoved" else 1}, target_id=self.id)
             time.sleep(0.08)
+        return True
+
+    def drag(self, expression: str, to: str) -> bool:
+        """Drag the element `expression` returns to the point [x, y] that `to` returns, with the mouse."""
+        a = self.js(f"(() => {{ const e = ({expression}); if (!e) return null; const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()")
+        b = self.js(to)
+        if not a or not b:
+            return False
+        self.cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": a[0], "y": a[1]}, target_id=self.id)
+        self.cdp.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": a[0], "y": a[1], "button": "left", "buttons": 1, "clickCount": 1}, target_id=self.id)
+        for i in range(1, 11):
+            x, y = a[0] + (b[0] - a[0]) * i / 10, a[1] + (b[1] - a[1]) * i / 10
+            self.cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "button": "left", "buttons": 1}, target_id=self.id)
+            time.sleep(0.05)
+        self.cdp.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": b[0], "y": b[1], "button": "left", "buttons": 0, "clickCount": 1}, target_id=self.id)
         return True
 
     def upload(self, expression: str, paths: list, verify: bool = True) -> None:
@@ -1443,6 +1458,68 @@ def _mbs_pick(tab: "Tab", asset: str) -> None:
         raise SystemExit(f"'Publish via' shows {shown!r}, not only {asset!r}; nothing was posted")
 
 
+MBS_STORY = "https://business.facebook.com/latest/story_composer/"
+MBS_MEDIA_EDIT = _mbs_button("^(upravit|edit)$", "b.getBoundingClientRect().x > 250")  # the file's own Edit, not the menu's
+MBS_FB_LINK = _mbs_button("^(přidejte odkaz|přidat odkaz|add link)$")
+MBS_DIALOG = "[...document.querySelectorAll('[role=dialog]')].filter(e => e.offsetParent !== null).pop()"
+MBS_MORE_STICKERS = _mbs_button("^(další samolepky|more stickers)$", "!!b.closest('[role=dialog]')")
+MBS_LINK_STICKER = _mbs_button("^(odkaz|link)$", "!!b.closest('[role=dialog]')")
+MBS_INPUTS = "[...document.querySelectorAll('input:not([type]), input[type=text], input[type=url]')].filter(e => e.offsetParent !== null)"
+MBS_APPLY = _mbs_button("^(použít|apply)$", "b.getAttribute('aria-disabled') !== 'true'")
+MBS_SHARE_NOW_STORY = _mbs_button("^(sdílet|share)$", "b.getBoundingClientRect().y < 600 && b.getBoundingClientRect().x > 250")
+MBS_SHARE_STORY = _mbs_button("^(sdílet|share)$", "b.getBoundingClientRect().y > 600")
+#: the link sticker on the story picture (it starts in the middle, over the picture's own text)
+MBS_STICKER = r"""[...document.querySelectorAll('[role=dialog] *')].filter(e => e.offsetParent !== null && e.children.length <= 3 && /🔗/.test(e.innerText || '') && e.getBoundingClientRect().x > 1000).sort((a, b) => a.getBoundingClientRect().width - b.getBoundingClientRect().width)[0]"""
+MBS_STORY_BOTTOM = r"""(() => { const p = [...document.querySelectorAll('[role=dialog] img, [role=dialog] canvas, [role=dialog] video')].filter(e => e.offsetParent !== null && e.getBoundingClientRect().x > 1000).sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height)[0]; if (!p) return null; const r = p.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height * 0.8]; })()"""
+
+
+def _type_into(tab: "Tab", index: int, text: str, what: str) -> None:
+    """Click the index-th visible text field and type `text` into it."""
+    field = f"({MBS_INPUTS})[{index}]"
+    if not tab.click(field):
+        raise SystemExit(f"no field for the {what}; nothing was posted")
+    time.sleep(0.5)
+    tab.type_lines(text, newline_shift=False)
+    time.sleep(0.8)
+    if text not in (tab.js(f"(({field}) || {{}}).value || ''") or ""):
+        raise SystemExit(f"the {what} field does not hold {text!r}; nothing was posted")
+
+
+def _mbs_story_link(tab: "Tab", d: dict, instagram: bool) -> None:
+    """A link on the story's first frame. Instagram: a link sticker (Edit > More stickers > Link), moved to the lower
+    part of the picture. Facebook: the swipe-up link ('Add link'), which Instagram does not show."""
+    link, label = d["options"]["link"], d["options"].get("link_text", "")
+    if instagram:
+        if not tab.click(MBS_MEDIA_EDIT) or not tab.wait(MBS_MORE_STICKERS, 20):
+            raise SystemExit("the story picture's editor did not open; nothing was posted")
+        tab.click(MBS_MORE_STICKERS)
+        if not tab.wait(MBS_LINK_STICKER, 15):
+            raise SystemExit("the story editor offers no link sticker (a video?); nothing was posted")
+        tab.click(MBS_LINK_STICKER)
+        if not tab.wait(f"({MBS_INPUTS}).length >= 1", 15):
+            raise SystemExit("the link sticker asks for no link; nothing was posted")
+        _type_into(tab, 0, link, "sticker link")
+        if label:
+            _type_into(tab, 1, label, "sticker text")
+        tab.click(MBS_APPLY)  # the sticker's own Apply comes first, the editor's is at the bottom
+        time.sleep(2)
+        if not tab.wait(MBS_STICKER, 10):
+            raise SystemExit("the link sticker is not on the picture; nothing was posted")
+        tab.drag(MBS_STICKER, MBS_STORY_BOTTOM)
+        time.sleep(1)
+        if not tab.click(MBS_APPLY):
+            raise SystemExit("the story editor's Apply did not respond; nothing was posted")
+        if not tab.wait(f"!({MBS_DIALOG})", 15):
+            raise SystemExit("the story editor did not close after Apply; nothing was posted")
+    else:
+        if not tab.click(MBS_FB_LINK) or not tab.wait(f"({MBS_INPUTS}).length >= 1", 15):
+            raise SystemExit("the story's 'Add link' did not open; nothing was posted")
+        _type_into(tab, 0, link, "story link")
+        tab.click(MBS_APPLY)
+        if not tab.wait(f"!({MBS_DIALOG})", 15):
+            raise SystemExit("the link window did not close after Apply; nothing was posted")
+
+
 def business_suite(d: dict, send: bool) -> str:
     """An Instagram post or reel, or a Facebook Page post, through Meta Business Suite."""
     acc = json.loads(os.environ.get("PUBLISHER_ACCOUNT_JSON") or "{}")
@@ -1452,6 +1529,8 @@ def business_suite(d: dict, send: bool) -> str:
     # a single video on the Page is a reel too (Facebook turns every video into one); reels take a cover
     reel = d["kind"] == "instagram-reel" or (d["kind"] == "facebook-page-post" and len(files) == 1 and _is_video(d["media"][0]))
     cover = d.get("cover_path")
+    if d["kind"].endswith("-story"):
+        return _mbs_story(d, send, asset, files, instagram)
     tab = Tab(MBS_REEL if reel else MBS_POST, "facebook")
     try:
         tab.wait("document.readyState === 'complete'", 40)
@@ -1528,6 +1607,53 @@ def business_suite(d: dict, send: bool) -> str:
         if tab.js(MBS_FAILED):
             raise unknown(f"Meta Business Suite reported a problem: {_norm(tab.js(MBS_PROBLEM) or '')[:120]!r}")
         return f"posted through Meta Business Suite to {asset}"
+    finally:
+        tab.close()
+
+
+def _mbs_story(d: dict, send: bool, asset: str, files: list, instagram: bool) -> str:
+    """A story (one frame per file) on the Page or its Instagram, shared now through Business Suite."""
+    tab = Tab(MBS_STORY, "facebook")
+    try:
+        tab.wait("document.readyState === 'complete'", 40)
+        time.sleep(6)
+        if "business.facebook.com" not in (tab.js("location.host") or ""):
+            raise SystemExit("the Facebook login is not signed in to Meta Business Suite; nothing was posted")
+        _mbs_pick(tab, asset)
+        for i, f in enumerate(files):
+            before = tab.js(MBS_REMOVE) or 0
+            tab.choose(MBS_ADD_MEDIA, [f])
+            if not tab.wait(f"({MBS_REMOVE}) > {before}", 600 if f.lower().endswith(".mp4") else 120):
+                raise SystemExit(f"Meta Business Suite did not take file {i + 1}; nothing was posted")
+            time.sleep(2)
+        if (d.get("options") or {}).get("link"):
+            _mbs_story_link(tab, d, instagram)
+        if not tab.wait(_mbs_ready(MBS_SHARE_STORY), 600):
+            raise SystemExit("the story's Share button stays disabled (a file not accepted?); nothing was posted")
+        what = f"{len(files)} frame(s)" + (", link" if (d.get("options") or {}).get("link") else "")
+        if not send:
+            for _ in range(3):
+                if tab.js(f"!!({MBS_DISCARD})"):
+                    break
+                tab.click(MBS_CANCEL)
+                time.sleep(2.5)
+            tab.click(MBS_DISCARD)
+            time.sleep(2)
+            return f"check ok: Meta Business Suite story, {asset} only, {what}, Share ready; discarded, nothing posted"
+        if tab.js(f"!!({MBS_SHARE_NOW_STORY})"):
+            tab.click(MBS_SHARE_NOW_STORY)  # now, not in Meta's own planner
+            time.sleep(1.5)
+        start = tab.js("location.href")
+        tab.click(MBS_SHARE_STORY)
+        said = (f"/zveřejněn|byl sdílen|byl publikován|sdílí se|se sdílí|nahrává se|published|shared|is live/i.test("
+                + MBS_PROBLEM.replace("[role=alert], [role=dialog]", "[role=alert], [role=status], [role=dialog]") + ")")
+        done = f"location.href !== {json.dumps(start)} || {said} || !({MBS_SHARE_STORY})"
+        if not tab.wait(f"({done}) || ({MBS_FAILED})", 900):
+            seen = _norm(tab.js("document.body.innerText.slice(0, 400)") or "")[:300]
+            raise unknown(f"Meta Business Suite did not confirm the story within 15 minutes (the page shows {seen!r})")
+        if tab.js(MBS_FAILED):
+            raise unknown(f"Meta Business Suite reported a problem: {_norm(tab.js(MBS_PROBLEM) or '')[:120]!r}")
+        return f"story shared through Meta Business Suite to {asset}: {what}"
     finally:
         tab.close()
 

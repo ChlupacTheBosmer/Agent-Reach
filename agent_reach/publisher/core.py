@@ -34,12 +34,15 @@ NETWORKS = {
         "facebook-message": {"text": 2000, "images": 0, "target": "person"}}},
     "facebookpage": {"route": "browser", "kinds": {
         "facebook-page-post": {"text": 5000, "images": 10, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment", "cover"]},
+        "facebook-page-story": {"text": 0, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["link"]},
         "facebook-comment-reply": {"text": 2000, "images": 0, "target": "comment"}}},
     "instagram": {"route": "browser", "kinds": {
         "instagram-post": {"text": 2200, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment", "cover", "collaborators"]},
         "instagram-reel": {"text": 2200, "images": 1, "min_media": 1, "target": "own", "media": "video", "options": ["first_comment", "cover", "collaborators"]},
         "instagram-comment-reply": {"text": 2200, "images": 0, "target": "comment"},
-        "instagram-follow": {"text": 0, "images": 0, "target": "account", "action": "follow"}}},
+        "instagram-follow": {"text": 0, "images": 0, "target": "account", "action": "follow"},
+        # a story: one frame per file (pictures best 1080x1920), through Meta Business Suite only; `link` = a link sticker
+        "instagram-story": {"text": 0, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["link", "link_text"]}}},
     "linkedinpage": {"route": "browser", "kinds": {
         "linkedin-page-post": {"text": 3000, "images": 9, "target": "own", "media": "image, video or document", "options": ["first_comment", "document_title", "cover"]},
         "linkedin-comment-reply": {"text": 1250, "images": 0, "target": "comment"}}},
@@ -76,7 +79,7 @@ def home(account_id: str):
 
 #: an account posted through Meta Business Suite: these post kinds, in the browser of a Facebook login that manages
 #: the Page; first comments are not built for it
-VIA = {"business-suite": {"instagram": {"instagram-post", "instagram-reel"}, "facebookpage": {"facebook-page-post"}}}
+VIA = {"business-suite": {"instagram": {"instagram-post", "instagram-reel", "instagram-story"}, "facebookpage": {"facebook-page-post", "facebook-page-story"}}}
 
 
 def home_of(db, account_id: str) -> str:
@@ -353,6 +356,8 @@ def normalize(db, body: dict) -> dict:
         from agent_reach import outbox
         outbox.validate({**post, "status": "", "created": "", "result": ""})
         return post
+    if kind.endswith("-story") and not acc.get("via"):
+        raise Refused("stories go through Meta Business Suite: use the account that posts through it")
     if acc.get("via"):
         if kind not in VIA[acc["via"]].get(acc["network"], ()):
             raise Refused(f"{kind} cannot go through Meta Business Suite; it takes {', '.join(sorted(VIA[acc['via']].get(acc['network'], ())))}")
@@ -385,7 +390,7 @@ def normalize(db, body: dict) -> dict:
         raise Refused(f"{kind} takes no PDF documents")
     if (video or docs) and len(media) > 1 and not (spec.get("mix") and not docs):
         raise Refused(f"{kind}: a {'document' if docs else 'video'} goes alone, without other files")
-    if acc["network"] == "instagram":
+    if acc["network"] == "instagram" and not kind.endswith("-story"):  # a story is 9:16
         for i, m in enumerate(body.get("media") or []):
             w, h = m.get("width"), m.get("height")
             if w and h and not 0.8 <= w / h <= 1.91:
@@ -421,6 +426,12 @@ def normalize(db, body: dict) -> dict:
         if len(handles) > 5 or not all(re.fullmatch(r"[A-Za-z0-9._]{1,30}", h) for h in handles):
             raise Refused("collaborators are up to 5 Instagram handles, like partner_university or @partner.university")
         options["collaborators"] = ",".join(handles)
+    if options.get("link") and urlsplit(options["link"]).scheme != "https":
+        raise Refused("the story link must be an https address")
+    if len(options.get("link_text", "")) > 25:
+        raise Refused("the link sticker's text is at most 25 characters")
+    if options.get("link_text") and not options.get("link"):
+        raise Refused("a link sticker text needs the link")
     if docs and not options.get("document_title"):
         options["document_title"] = (text.splitlines() or ["Document"])[0][:58]  # LinkedIn asks for a title
     if not docs:

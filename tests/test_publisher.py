@@ -691,3 +691,20 @@ def test_follow_not_through_business_suite(db):
                                   "via": "business-suite", "home": fb["id"]}, "petr")
     with pytest.raises(core.Refused, match="Meta Business Suite"):
         actions.set_allow(db, ig["id"], {"follow": "on"}, "petr")
+
+
+def test_stories_go_through_business_suite(db):
+    fb = core.create_account(db, {"network": "facebook", "label": "Petr", "owner": "petr", "proxy": "http://u:p@fb.example:8000"}, "petr")
+    ig = core.create_account(db, {"network": "instagram", "label": "V4AIR Instagram", "owner": "V4AIR", "handle": "v4_air",
+                                  "via": "business-suite", "home": fb["id"]}, "petr")
+    story = {"account": ig["id"], "kind": "instagram-story", "media": [{"url": "https://app/media/a.jpg", "width": 1080, "height": 1920}],
+             "options": {"link": "https://v4air.eu/apply/", "link_text": "Apply by 15 January"}}
+    got = core.preview(db, story)["post"]
+    assert got["options"] == {"link": "https://v4air.eu/apply/", "link_text": "Apply by 15 January"} and got["text"] == ""
+    with pytest.raises(core.Refused, match="at most 25"):
+        core.preview(db, {**story, "options": {"link": "https://v4air.eu/", "link_text": "x" * 26}})
+    with pytest.raises(core.Refused, match="at least 1"):
+        core.preview(db, {**story, "media": []})
+    own = core.create_account(db, {"network": "instagram", "label": "Own", "owner": "V4AIR", "handle": "v4_air", "proxy": "http://u:p@ig.example:8000"}, "petr")
+    with pytest.raises(core.Refused, match="stories go through Meta Business Suite"):
+        core.preview(db, {**story, "account": own["id"]})
