@@ -1488,9 +1488,14 @@ def _mbs_spot(share: float) -> str:
             f"if (!p) return null; const r = p.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height * {share}]; }})()")
 
 
-def _type_into(tab: "Tab", index: int, text: str, what: str) -> None:
-    """Click the index-th visible text field and type `text` into it."""
-    field = f"({MBS_INPUTS})[{index}]"
+#: the link sticker's own little window (inside the editor), and the mention search box
+MBS_LINK_POP = r"""[...document.querySelectorAll('div')].filter(e => e.offsetParent !== null && e.querySelector('input') && /^(přidat samolepku odkazu|add link sticker)/i.test((e.innerText || '').trim())).sort((a, b) => a.innerText.length - b.innerText.length)[0]"""
+MBS_MENTION_BOX = f"({MBS_INPUTS}).find(i => /hledat|search/i.test(i.placeholder || i.getAttribute('aria-label') || ''))"
+
+
+def _type_into(tab: "Tab", field, text: str, what: str) -> None:
+    """Click a text field (an index among the visible ones, or an expression) and type `text` into it."""
+    field = f"({MBS_INPUTS})[{field}]" if isinstance(field, int) else field
     if not tab.click(field):
         raise SystemExit(f"no field for the {what}; nothing was posted")
     time.sleep(0.5)
@@ -1498,6 +1503,17 @@ def _type_into(tab: "Tab", index: int, text: str, what: str) -> None:
     time.sleep(0.8)
     if text not in (tab.js(f"(({field}) || {{}}).value || ''") or ""):
         raise SystemExit(f"the {what} field does not hold {text!r}; nothing was posted")
+
+
+def _moved(tab: "Tab", sticker: str, to: str) -> None:
+    """Drag a sticker and make sure it really went down (it starts in the middle of the picture)."""
+    y = lambda: tab.js(f"(() => {{ const e = {sticker}; return e ? e.getBoundingClientRect().y : null; }})()")  # noqa: E731
+    before = y()
+    tab.drag(sticker, to)
+    time.sleep(1)
+    after = y()
+    if before is None or after is None or after - before < 40:
+        raise SystemExit(f"could not move the sticker down on the picture ({before} -> {after}); nothing was posted")
 
 
 def _mbs_story_frame(tab: "Tab", i: int, mention: str, link: str, label: str) -> None:
@@ -1511,7 +1527,9 @@ def _mbs_story_frame(tab: "Tab", i: int, mention: str, link: str, label: str) ->
         tab.click(MBS_MENTION)
         if not tab.wait(f"({MBS_INPUTS}).length >= 1", 15):
             raise SystemExit("the mention sticker asks for no name; nothing was posted")
-        _type_into(tab, 0, mention, "mention")
+        if not tab.wait(MBS_MENTION_BOX, 15):
+            raise SystemExit("the mention sticker has no search box; nothing was posted")
+        _type_into(tab, MBS_MENTION_BOX, mention, "mention")
         item = ("[...document.querySelectorAll('[role=option], li, [role=button]')].filter(e => e.offsetParent !== null "
                 f"&& (e.innerText || '').trim().split('\\n')[0].trim().toLowerCase() === {json.dumps(mention.lower())}).pop()")
         if not tab.wait(item, 20):
@@ -1520,24 +1538,24 @@ def _mbs_story_frame(tab: "Tab", i: int, mention: str, link: str, label: str) ->
         time.sleep(2)
         if not tab.wait(_mbs_sticker(mention), 10):
             raise SystemExit(f"the mention of {mention!r} is not on frame {i + 1}; nothing was posted")
-        tab.drag(_mbs_sticker(mention), _mbs_spot(0.88))
-        time.sleep(1)
+        _moved(tab, _mbs_sticker(mention), _mbs_spot(0.88))
     if link:
         tab.click(_mbs_button("^(další samolepky|more stickers)$", "!!b.closest('[role=dialog]')"))
         if not tab.wait(MBS_LINK_STICKER, 15):
             raise SystemExit("the story editor offers no link sticker; nothing was posted")
         tab.click(MBS_LINK_STICKER)
-        if not tab.wait(f"({MBS_INPUTS}).length >= 1", 15):
+        if not tab.wait(MBS_LINK_POP, 15):
             raise SystemExit("the link sticker asks for no link; nothing was posted")
-        _type_into(tab, 0, link, "sticker link")
+        _type_into(tab, f"({MBS_LINK_POP}).querySelectorAll('input')[0]", link, "sticker link")
         if label:
-            _type_into(tab, 1, label, "sticker text")
-        tab.click(MBS_APPLY)  # the sticker's own Apply comes first, the editor's is at the bottom
-        time.sleep(2)
-        if not tab.wait(_mbs_sticker("🔗"), 10):
+            _type_into(tab, f"({MBS_LINK_POP}).querySelectorAll('input')[1]", label, "sticker text")
+        apply = f"[...({MBS_LINK_POP}).querySelectorAll('[role=button], button')].find(b => /^(použít|apply)$/i.test((b.innerText || '').trim()) && b.getAttribute('aria-disabled') !== 'true')"
+        if not tab.wait(apply, 10) or not tab.click(apply) or not tab.wait(f"!({MBS_LINK_POP})", 10):
+            raise SystemExit("the link sticker's Apply did not take the link; nothing was posted")
+        sticker = _mbs_sticker(label or "🔗")
+        if not tab.wait(sticker, 10):
             raise SystemExit("the link sticker is not on the picture; nothing was posted")
-        tab.drag(_mbs_sticker("🔗"), _mbs_spot(0.76))
-        time.sleep(1)
+        _moved(tab, sticker, _mbs_spot(0.76))
     if not tab.click(MBS_APPLY):
         raise SystemExit("the story editor's Apply did not respond; nothing was posted")
     if not tab.wait(f"!({MBS_DIALOG})", 15):
