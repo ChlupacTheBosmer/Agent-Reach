@@ -1469,6 +1469,9 @@ MBS_APPLY = _mbs_button("^(použít|apply)$", "b.getAttribute('aria-disabled') !
 MBS_SHARE_NOW_STORY = _mbs_button("^(sdílet|share)$", "b.getBoundingClientRect().y < 600 && b.getBoundingClientRect().x > 250")
 MBS_SHARE_STORY = _mbs_button("^(sdílet|share)$", "b.getBoundingClientRect().y > 600")
 MBS_MENTION = _mbs_button("^(zmínit|mention)$", "!!b.closest('[role=dialog]')")
+#: a story file is taken once its own Edit button is there (Remove shows while it still uploads) and no upload is running
+MBS_STORY_EDITS = MBS_MEDIA_EDIT.replace(".find(", ".filter(").rstrip() + ".length"
+MBS_UPLOADING = r"""/nahrávají se média|nahrává se|uploading media|uploading/i.test(document.body.innerText)"""
 
 
 def _mbs_sticker(text: str) -> str:
