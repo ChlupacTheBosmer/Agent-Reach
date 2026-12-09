@@ -1476,7 +1476,8 @@ MBS_UPLOADING = r"""/nahrávají se média|nahrává se|uploading media|uploadin
 
 def _mbs_sticker(text: str) -> str:
     """The sticker on the story picture (right side of the editor) that shows `text` (case ignored)."""
-    return ("[...document.querySelectorAll('[role=dialog] *')].filter(e => e.offsetParent !== null && e.children.length <= 3 "
+    # the sticker is a box marked data-interactable, placed by its margins; wrappers around it have no size
+    return ("[...document.querySelectorAll('[role=dialog] [data-interactable]')].filter(e => e.getBoundingClientRect().width > 0 "
             f"&& (e.innerText || '').toLowerCase().includes({json.dumps(text.lower())}) && e.getBoundingClientRect().x > 1000)"
             ".sort((a, b) => a.getBoundingClientRect().width - b.getBoundingClientRect().width)[0]")
 
