@@ -1660,7 +1660,7 @@ def business_suite(d: dict, send: bool) -> str:
         tab.click(button)
         # Success shows as a new address, a toast, or the composer closing (the button and the text box are gone);
         # the 9 Dec 2026 reel went out with none of the first two, so the composer closing counts too
-        said = (f"/zveřejněn|byl sdílen|byl publikován|sdílí se|se sdílí|nahrává se|published|shared|is live|ve frontě/i.test("
+        said = (f"/zveřejněn|byl sdílen|byl publikován|sdílí se|se sdílí|nahrává se|published|shared|is live|ve frontě|zpracovávání reelu|zveřejní se|processing (your )?reel|will be (published|shared)/i.test("
                 + MBS_PROBLEM.replace("[role=alert], [role=dialog]", "[role=alert], [role=status], [role=dialog]") + ")")
         closed = f"!({button}) && !({MBS_TEXT})"
         done = f"location.href !== {json.dumps(start)} || {said} || ({closed})"
