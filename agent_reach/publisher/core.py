@@ -522,6 +522,26 @@ def cancel(db, post_id: int, actor: str) -> dict:
     return get_post(db, post_id)
 
 
+def reschedule(db, post_id: int, body: dict, actor: str) -> dict:
+    """Put a post that did not go out (failed or cancelled) back in the queue for a new time; its day starts over.
+    Never for sent or unknown posts: those may be out already."""
+    import datetime as dt
+    post = get_post(db, post_id)
+    if post["status"] not in ("failed", "cancelled"):
+        raise Refused("only a failed or cancelled post can be scheduled again")
+    try:
+        due = dt.datetime.fromisoformat(str(body.get("at") or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        raise Refused("give the new time, like 2026-12-20T12:00:00+01:00") from None
+    if due < time.time() - 60:
+        raise Refused("the new time is in the past")
+    meta = {k: v for k, v in json.loads(post.get("meta") or "{}").items() if k not in ("planned", "tries", "last_error")}
+    db.execute("UPDATE posts SET status='queued', due=?, result='', finished=NULL, meta=? WHERE id=? AND status IN ('failed','cancelled')",
+               (due, json.dumps(meta, ensure_ascii=False), post_id))
+    store.log(db, actor, "post.reschedule", {"id": post_id, "due": due, "was": post["status"]})
+    return get_post(db, post_id)
+
+
 def set_collaborators(db, post_id: int, body: dict, actor: str) -> dict:
     """Change who is invited as a collaborator on a scheduled Instagram post (empty = none), up to the moment it goes out.
     The post goes through the same checks as a new one."""
@@ -641,7 +661,7 @@ def _run_job(account_id: str, command: str, payload: dict, timeout: float) -> di
         finally:
             db.close()
         if problem:
-            return {"ok": False, "error": problem}
+            return {"ok": False, "error": problem, "route": True}
     db = store.connect()
     try:
         owner_home = home_of(db, account_id)
@@ -671,6 +691,7 @@ def _run_job(account_id: str, command: str, payload: dict, timeout: float) -> di
 #: An attempt whose outcome is unknown (it may be out) is never repeated.
 DAY_TZ = "Europe/Prague"
 RETRY_MINUTES = (10, 20, 30, 60)  # gaps between attempts; the last one repeats until the day ends
+ROUTE_RETRY_MINUTES = 5  # while the account's tunnel is offline
 
 
 def end_of_day(t: float) -> float:
@@ -688,11 +709,12 @@ def _hhmm(t: float) -> str:
     return dt.datetime.fromtimestamp(t, ZoneInfo(DAY_TZ)).strftime("%d %b %H:%M")
 
 
-def _try_later(db, post: dict, meta: dict, why: str) -> dict:
-    """Queue the post again for later today, or give up when its day is over."""
+def _try_later(db, post: dict, meta: dict, why: str, soon: bool = False) -> dict:
+    """Queue the post again for later today, or give up when its day is over. `soon`: nothing was opened (the tunnel was
+    offline), so it is tried every few minutes and goes out shortly after the tunnel is back."""
     planned = meta.get("planned", post["due"])
     tries = int(meta.get("tries", 0)) + 1
-    nxt = time.time() + 60 * RETRY_MINUTES[min(tries, len(RETRY_MINUTES)) - 1]
+    nxt = time.time() + 60 * (ROUTE_RETRY_MINUTES if soon else RETRY_MINUTES[min(tries, len(RETRY_MINUTES)) - 1])
     meta = {**meta, "planned": planned, "tries": tries, "last_error": why[:300]}
     if nxt >= end_of_day(planned):
         db.execute("UPDATE posts SET status='failed', result=?, finished=?, meta=? WHERE id=?",
@@ -729,7 +751,7 @@ def run_due(db, now=None) -> dict | None:
     # 'unknown' = it may be out: never repeated, a person looks; a plain failure stopped before anything was posted
     status = "sent" if out.get("ok") else "unknown" if err.startswith("UNKNOWN") or "Traceback" in err else "failed"
     if status == "failed":
-        return _try_later(db, post, meta, err or "failed")
+        return _try_later(db, post, meta, err or "failed", soon=bool(out.get("route")))
     db.execute("UPDATE posts SET status=?, result=?, finished=? WHERE id=?",
                (status, out.get("result") or out.get("error") or "", time.time(), row["id"]))
     store.log(db, "publisher", f"post.{status}", {"id": row["id"], **out})

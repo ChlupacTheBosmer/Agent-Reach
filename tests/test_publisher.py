@@ -537,10 +537,31 @@ def test_a_post_that_could_not_go_out_is_tried_again_that_day_only(db, monkeypat
     core.enqueue(db, {**body, "confirm": h, "author": "petr", "at": iso(now[0])}, "petr")
     assert core.run_due(db)["status"] == "queued"
     assert not db.execute("SELECT COUNT(*) FROM posts WHERE status='running'").fetchone()[0]
+    # an offline tunnel (nothing opened) is tried again every few minutes, whatever the attempt count
+    db.execute("DELETE FROM posts WHERE status='queued'")
+    monkeypatch.setattr(core, "in_home", job)
+    answers = [{"ok": False, "error": "Petr's tunnel is not ready (exit-offline)", "route": True}] * 6
+    t = core.enqueue(db, {**body, "confirm": h, "author": "petr", "at": iso(now[0])}, "petr")
+    for _ in range(6):
+        r = core.run_due(db)
+        assert r["id"] == t["id"] and r["status"] == "queued" and r["due"] == now[0] + core.ROUTE_RETRY_MINUTES * 60
+        now[0] = r["due"]
+    db.execute("DELETE FROM posts WHERE id=?", (t["id"],))
+    monkeypatch.setattr(core, "in_home", busy)
+    core.enqueue(db, {**body, "confirm": h, "author": "petr", "at": iso(now[0])}, "petr")
+    assert core.run_due(db)["status"] == "queued"
     # when the day is over it gives up, and never tries on the next day
     now[0] = core.end_of_day(now[0]) + 60
     r = core.run_due(db)
     assert r["status"] == "failed" and "day ended" in r["result"]
+    # a failed post can be scheduled again for another day; its attempts start over
+    with pytest.raises(core.Refused, match="past"):
+        core.reschedule(db, r["id"], {"at": iso(now[0] - 3600)}, "petr")
+    again = core.reschedule(db, r["id"], {"at": iso(now[0] + 86400)}, "petr")
+    assert again["status"] == "queued" and again["due"] == int(now[0] + 86400) and "tries" not in json.loads(again["meta"])
+    with pytest.raises(core.Refused, match="only a failed"):
+        core.reschedule(db, r["id"], {"at": iso(now[0] + 86400)}, "petr")
+    db.execute("DELETE FROM posts WHERE status='queued'")
     assert core.run_due(db) is None
 
 
