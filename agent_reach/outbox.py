@@ -1463,11 +1463,16 @@ def business_suite(d: dict, send: bool) -> str:
             return f"check ok: Meta Business Suite, {asset} only, {what}, text in, {'Share' if reel else 'Publish'} ready; discarded, nothing posted"
         start = tab.js("location.href")
         tab.click(button)
-        done = (f"location.href !== {json.dumps(start)} || /zveřejněn|byl sdílen|byl publikován|published|shared|is live|ve frontě/i.test("
+        # Success shows as a new address, a toast, or the composer closing (the button and the text box are gone);
+        # the 9 Dec 2026 reel went out with none of the first two, so the composer closing counts too
+        said = (f"/zveřejněn|byl sdílen|byl publikován|sdílí se|se sdílí|nahrává se|published|shared|is live|ve frontě/i.test("
                 + MBS_PROBLEM.replace("[role=alert], [role=dialog]", "[role=alert], [role=status], [role=dialog]") + ")")
+        closed = f"!({button}) && !({MBS_TEXT})"
+        done = f"location.href !== {json.dumps(start)} || {said} || ({closed})"
         if not tab.wait(f"({done}) || ({MBS_FAILED})", 900):
-            raise unknown("Meta Business Suite did not confirm within 15 minutes")
-        if tab.js(MBS_FAILED) and not tab.js(done):
+            seen = _norm(tab.js("document.body.innerText.slice(0, 400)") or "")[:300]
+            raise unknown(f"Meta Business Suite did not confirm within 15 minutes (the page shows {seen!r})")
+        if tab.js(MBS_FAILED):
             raise unknown(f"Meta Business Suite reported a problem: {_norm(tab.js(MBS_PROBLEM) or '')[:120]!r}")
         return f"posted through Meta Business Suite to {asset}"
     finally:
