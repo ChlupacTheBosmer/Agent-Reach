@@ -1570,9 +1570,14 @@ def _mbs_story_frame(tab: "Tab", i: int, mention: str, link: str, label: str, in
 
 def _mbs_fb_link(tab: "Tab", link: str) -> None:
     """Facebook's swipe-up link on the first frame ('Add link'; Instagram does not show it)."""
-    if not tab.click(MBS_FB_LINK) or not tab.wait(f"({MBS_INPUTS}).length >= 1", 15):
+    field = f"(({MBS_DIALOG}) || document).querySelector('input[type=url]')"
+    for _ in range(3):  # right after the sticker editor closes, the first click only shows a hint bubble
+        time.sleep(3)
+        if tab.click(MBS_FB_LINK) and tab.wait(field, 10):
+            break
+    else:
         raise SystemExit("the story's 'Add link' did not open; nothing was posted")
-    _type_into(tab, 0, link, "story link")
+    _type_into(tab, field, link, "story link")
     tab.click(MBS_APPLY)
     if not tab.wait(f"!({MBS_DIALOG})", 15):
         raise SystemExit("the link window did not close after Apply; nothing was posted")
