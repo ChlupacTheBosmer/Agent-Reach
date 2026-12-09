@@ -1470,6 +1470,7 @@ MBS_SHARE_NOW_STORY = _mbs_button("^(sdílet|share)$", "b.getBoundingClientRect(
 MBS_SHARE_STORY = _mbs_button("^(sdílet|share)$", "b.getBoundingClientRect().y > 600")
 #: the link sticker on the story picture (it starts in the middle, over the picture's own text)
 MBS_STICKER = r"""[...document.querySelectorAll('[role=dialog] *')].filter(e => e.offsetParent !== null && e.children.length <= 3 && /🔗/.test(e.innerText || '') && e.getBoundingClientRect().x > 1000).sort((a, b) => a.getBoundingClientRect().width - b.getBoundingClientRect().width)[0]"""
+MBS_STORY_REMOVE = MBS_REMOVE.replace("remove photo|", "odebrat|remove photo|")  # the story screen says just "Remove"
 MBS_STORY_BOTTOM = r"""(() => { const p = [...document.querySelectorAll('[role=dialog] img, [role=dialog] canvas, [role=dialog] video')].filter(e => e.offsetParent !== null && e.getBoundingClientRect().x > 1000).sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height)[0]; if (!p) return null; const r = p.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height * 0.8]; })()"""
 
 
@@ -1621,9 +1622,9 @@ def _mbs_story(d: dict, send: bool, asset: str, files: list, instagram: bool) ->
             raise SystemExit("the Facebook login is not signed in to Meta Business Suite; nothing was posted")
         _mbs_pick(tab, asset)
         for i, f in enumerate(files):
-            before = tab.js(MBS_REMOVE) or 0
+            before = tab.js(MBS_STORY_REMOVE) or 0
             tab.choose(MBS_ADD_MEDIA, [f])
-            if not tab.wait(f"({MBS_REMOVE}) > {before}", 600 if f.lower().endswith(".mp4") else 120):
+            if not tab.wait(f"({MBS_STORY_REMOVE}) > {before}", 600 if f.lower().endswith(".mp4") else 120):
                 raise SystemExit(f"Meta Business Suite did not take file {i + 1}; nothing was posted")
             time.sleep(2)
         if (d.get("options") or {}).get("link"):
