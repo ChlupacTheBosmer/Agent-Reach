@@ -1691,15 +1691,16 @@ def _mbs_story(d: dict, send: bool, asset: str, files: list, instagram: bool) ->
             time.sleep(2)
         opts = d.get("options") or {}
         mentioned = opts.get("mention", "")
-        for i in range(len(files)):  # the mention on every frame; the link on the first (a sticker on Instagram)
-            link = opts.get("link", "") if i == 0 and instagram else ""
+        pictures = [i for i, m in enumerate(d.get("media") or []) if not _is_video(m)]  # a video's editor has no stickers
+        for i in pictures:  # the mention on every picture frame; the link on the first one (a sticker on Instagram)
+            link = opts.get("link", "") if i == pictures[0] and instagram else ""
             if opts.get("mention") or link:
                 mentioned = _mbs_story_frame(tab, i, opts.get("mention", ""), link, opts.get("link_text", ""), instagram)
         if opts.get("link") and not instagram:
             _mbs_fb_link(tab, opts["link"])
         if not tab.wait(_mbs_ready(MBS_SHARE_STORY), 600):
             raise SystemExit("the story's Share button stays disabled (a file not accepted?); nothing was posted")
-        what = f"{len(files)} frame(s)" + (", link" if opts.get("link") else "") + (f", mention {mentioned}" if mentioned else "")
+        what = f"{len(files)} frame(s)" + (", link" if opts.get("link") else "") + (f", mention {mentioned} on {len(pictures)} of {len(files)} frame(s)" if mentioned else "")
         if not send:
             for _ in range(3):
                 if tab.js(f"!!({MBS_DISCARD})"):

@@ -432,6 +432,10 @@ def normalize(db, body: dict) -> dict:
         raise Refused("the link sticker's text is at most 25 characters")
     if options.get("link_text") and not options.get("link"):
         raise Refused("a link sticker text needs the link")
+    stickers = [k for k in ("mention", "link" if kind == "instagram-story" else "") if options.get(k)]
+    if kind.endswith("-story") and stickers and len(video) == len(media):  # Business Suite edits videos with Trim and Crop only
+        raise Refused(f"the story's {' and '.join(stickers)} sticker goes on a picture frame, and this story has only videos: "
+                      "add a picture frame, or put the mention or link into the video itself")
     if docs and not options.get("document_title"):
         options["document_title"] = (text.splitlines() or ["Document"])[0][:58]  # LinkedIn asks for a title
     if not docs:

@@ -705,6 +705,10 @@ def test_stories_go_through_business_suite(db):
         core.preview(db, {**story, "options": {"link": "https://v4air.eu/", "link_text": "x" * 26}})
     with pytest.raises(core.Refused, match="at least 1"):
         core.preview(db, {**story, "media": []})
+    with pytest.raises(core.Refused, match="goes on a picture frame"):
+        core.preview(db, {**story, "media": [{"url": "https://app/media/v.mp4"}]})
+    mixed = {**story, "media": [{"url": "https://app/media/v.mp4"}, story["media"][0]]}
+    assert core.preview(db, mixed)["post"]["options"]["link"]
     own = core.create_account(db, {"network": "instagram", "label": "Own", "owner": "V4AIR", "handle": "v4_air", "proxy": "http://u:p@ig.example:8000"}, "petr")
     with pytest.raises(core.Refused, match="stories go through Meta Business Suite"):
         core.preview(db, {**story, "account": own["id"]})
