@@ -54,7 +54,10 @@ MIGRATIONS = [("posts", "meta", "TEXT NOT NULL DEFAULT '{}'"), ("posts", "url", 
               ("inbox", "parent_id", "TEXT NOT NULL DEFAULT ''"),  # the inbox item this one answers ('' = the post)
               ("inbox", "ctx_author", "TEXT NOT NULL DEFAULT ''"),  # who wrote the post (when it is not ours, e.g. a wall post)
               ("inbox", "ctx_text", "TEXT NOT NULL DEFAULT ''"),  # the post's text, when own_posts does not have it
-              ("proxies", "shared", "INTEGER NOT NULL DEFAULT 0")]  # a member's tunnel the whole team may give to accounts
+              ("proxies", "shared", "INTEGER NOT NULL DEFAULT 0"),  # a member's tunnel the whole team may give to accounts
+              # via 'business-suite': posted through Meta Business Suite, in the browser home of the Facebook login
+              # (another account, `home`) that manages the Page and its linked Instagram; '' = the network's own site
+              ("accounts", "via", "TEXT NOT NULL DEFAULT ''"), ("accounts", "home", "TEXT NOT NULL DEFAULT ''")]  # a member's tunnel the whole team may give to accounts
 
 
 def data_dir() -> Path:

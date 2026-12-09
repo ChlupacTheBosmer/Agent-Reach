@@ -190,7 +190,7 @@ def test_own_comments_arrive_done_and_can_be_hidden(tmp_path, monkeypatch):
     monkeypatch.setenv("PUBLISHER_DATA", str(tmp_path))
     from agent_reach.publisher import insights, store
     db = store.connect()
-    db.execute("INSERT INTO accounts VALUES ('li','linkedin','Petr','Petr','browser','p','',  'ok', 0)")
+    db.execute("INSERT INTO accounts(id, network, label, owner, route, handle, proxy, status, created) VALUES ('li','linkedin','Petr','Petr','browser','p','',  'ok', 0)")
     acc = {"id": "li", "network": "linkedin"}
     insights._save(db, acc, {"inbox": [{"id": "a", "text": "mine", "mine": True}, {"id": "b", "text": "theirs?"}], "posts": []}, 1.0)
     rows = {r["id"]: r for r in insights.inbox_query(db, {})}
@@ -209,7 +209,7 @@ def test_inbox_items_carry_their_post_and_parent(tmp_path, monkeypatch):
     monkeypatch.setenv("PUBLISHER_DATA", str(tmp_path))
     from agent_reach.publisher import insights, store
     db = store.connect()
-    db.execute("INSERT INTO accounts VALUES ('fb','facebook','Petr','Petr','browser','','',  'ok', 0)")
+    db.execute("INSERT INTO accounts(id, network, label, owner, route, handle, proxy, status, created) VALUES ('fb','facebook','Petr','Petr','browser','','',  'ok', 0)")
     acc = {"id": "fb", "network": "facebook"}
     insights._save(db, acc, {"inbox": [{"id": "fb:1", "text": "Is it free?", "author_name": "Jana", "post_url": "P"},
                                        {"id": "fb:2", "text": "Yes", "author_name": "Petr", "post_url": "P", "parent_id": "fb:1", "mine": True}],

@@ -6,7 +6,7 @@ import time
 import pytest
 
 from agent_reach import outbox
-from agent_reach.publisher import core, job, server, store
+from agent_reach.publisher import core, insights, job, server, store
 
 
 @pytest.fixture
@@ -540,3 +540,29 @@ def test_a_post_that_could_not_go_out_is_tried_again_that_day_only(db, monkeypat
     r = core.run_due(db)
     assert r["status"] == "failed" and "day ended" in r["result"]
     assert core.run_due(db) is None
+
+
+def test_business_suite_accounts_borrow_a_facebook_login(db, monkeypatch, home_calls):
+    fb = core.create_account(db, {"network": "facebook", "label": "Petr Chlup", "owner": "Petr", "proxy": "http://u:p@fb.example:8000"}, "petr")
+    ig = core.create_account(db, {"network": "instagram", "label": "V4AIR Instagram", "owner": "V4AIR", "handle": "@v4_air",
+                                  "via": "business-suite", "home": fb["id"]}, "petr")
+    assert ig["handle"] == "v4_air" and ig["via"] == "business-suite" and ig["home"] == fb["id"] and ig["proxy"] == fb["proxy"]
+    assert core.home_of(db, ig["id"]) == fb["id"] and core.home_of(db, fb["id"]) == fb["id"]
+    with pytest.raises(core.Refused, match="Facebook login"):
+        core.create_account(db, {"network": "facebookpage", "label": "X", "owner": "V4AIR", "via": "business-suite", "home": ig["id"]}, "petr")
+    with pytest.raises(core.Refused, match="only instagram"):
+        core.create_account(db, {"network": "twitter", "label": "X", "owner": "V4AIR", "via": "business-suite", "home": fb["id"]}, "petr")
+    db.execute("UPDATE accounts SET status='ok' WHERE id=?", (ig["id"],))
+    reel = {"account": ig["id"], "kind": "instagram-reel", "text": "Hi", "media": [{"url": "https://app/media/videos/a.mp4"}]}
+    assert core.preview(db, {**reel, "options": {"cover": "https://app/media/photos/c.jpg"}})["post"]["expected_name"] == "v4_air"
+    with pytest.raises(core.Refused, match="first comment"):
+        core.preview(db, {**reel, "options": {"first_comment": "Apply"}})
+    with pytest.raises(core.Refused, match="reel only"):
+        core.preview(db, {"account": ig["id"], "kind": "instagram-post", "text": "Hi", "media": [{"url": "https://app/a.mp4"}],
+                          "options": {"cover": "https://app/c.jpg"}})
+    with pytest.raises(core.Refused, match="not read yet"):
+        insights.collect_account(db, ig["id"])
+    # removing it never deletes the Facebook login's browser home
+    core.home(fb["id"]).mkdir(parents=True)
+    core.delete_account(db, ig["id"], "petr")
+    assert core.home(fb["id"]).exists()

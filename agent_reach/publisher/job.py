@@ -34,6 +34,9 @@ LOGIN_URL = {"twitter": "https://x.com/login", "facebook": "https://www.facebook
 PASSWORD_FIELD = "!!document.querySelector('input[type=password]')"
 
 
+BUSINESS_SUITE = "https://business.facebook.com/latest/home"
+
+
 def network() -> str:
     return os.environ.get("PUBLISHER_ACCOUNT", "").split("-")[0]
 
@@ -78,7 +81,7 @@ def open_view(payload: dict) -> dict:
     """Open the account's browser (headless, through its proxy) on the login page; the server streams it."""
     from agent_reach.runtime import browser, cdp
     browser.ensure_running()
-    url = payload.get("url") or LOGIN_URL[network()]
+    url = payload.get("url") or (BUSINESS_SUITE if os.environ.get("PUBLISHER_VIA") else LOGIN_URL[network()])
     target = (cdp.call("Target.createTarget", {"url": "about:blank"}) or {}).get("targetId")
     if not target:
         raise SystemExit("could not open a page in the account's browser")
@@ -99,10 +102,31 @@ def close_browser(_payload: dict | None = None) -> dict:
     return {"ok": True, "result": "closed"}
 
 
+def _business_suite_check(acc: dict) -> dict:
+    """A Business Suite account: the Facebook login opens Business Suite and it lists this Page or Instagram account."""
+    from agent_reach import outbox
+    want = acc.get("handle") if network() == "instagram" else acc.get("label")
+    tab = outbox.Tab(BUSINESS_SUITE, "facebook")
+    try:
+        tab.wait("document.readyState === 'complete'", 30)
+        time.sleep(8)
+        if tab.js(PASSWORD_FIELD) or "business.facebook.com" not in (tab.js("location.host") or ""):
+            return {"ok": False, "error": "the Facebook login is not signed in to Meta Business Suite: log in on that Facebook account"}
+        seen = tab.js("(document.body.innerText || '').replace(/\\s+/g, ' ')") or ""
+        if not want or want.lower() not in seen.lower():
+            return {"ok": False, "error": f"Meta Business Suite does not list {want!r} for this Facebook login"}
+        return {"ok": True, "result": f"Meta Business Suite lists {want}"}
+    finally:
+        tab.failed = False
+        tab.close()
+
+
 def _browser_check() -> dict:
     from agent_reach import outbox
     net = network()
     acc = json.loads(os.environ.get("PUBLISHER_ACCOUNT_JSON") or "{}")
+    if os.environ.get("PUBLISHER_VIA"):
+        return _business_suite_check(acc)
     url = {"twitter": "https://x.com/home", "facebook": "https://www.facebook.com/", "instagram": "https://www.instagram.com/",
            "linkedin": "https://www.linkedin.com/feed/", "linkedinpage": "https://www.linkedin.com/feed/",
            "facebookpage": f"https://www.facebook.com/{acc.get('handle', '')}"}[net]
@@ -302,7 +326,8 @@ def publish(payload: dict, send: bool = True) -> dict:
             d["cover_path"] = _download([{"url": post["options"]["cover"]}], Path(tmp) / "cover")[0]["path"]
         if send:
             pacing.before(site)  # this account's write budget: a few a day, never a burst
-        result = outbox.SENDERS[post["kind"]](d, send)
+        sender = outbox.business_suite if os.environ.get("PUBLISHER_VIA") == "business-suite" else outbox.SENDERS[post["kind"]]
+        result = sender(d, send)
         if (post.get("options") or {}).get("first_comment"):
             result += _first_comment(post, result, send)
         return {"ok": True, "result": result}

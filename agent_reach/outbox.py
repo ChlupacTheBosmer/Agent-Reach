@@ -29,6 +29,7 @@ import contextlib
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -262,7 +263,7 @@ def _uncover(tab: "Tab", expression: str, what: str) -> None:
     click there would pick a person or do nothing. Escape closes the list; the button must then be on top."""
     covered = (f"(() => {{ const b = ({expression}); if (!b) return false; b.scrollIntoView({{block: 'center'}}); const r = b.getBoundingClientRect(); "
                "const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!e && !b.contains(e) && !e.contains(b); })()")
-    suggestions = "[...document.querySelectorAll('[role=listbox], [data-testid=typeaheadDropdown]')].some(e => e.offsetParent !== null)"
+    suggestions = "[...document.querySelectorAll('[role=listbox], [data-testid=typeaheadDropdown], [role=option]')].some(e => e.offsetParent !== null)"
     if tab.js(suggestions):  # an Escape sent to the editor itself closes the list and leaves the editor open
         tab.js("(() => { (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', "
                "{key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true})); return true; })()")
@@ -1273,6 +1274,146 @@ def own_comment(post: dict, text: str, send: bool) -> str:
         return "posted"
     finally:
         tab.failed = False  # the post itself is out; a failed comment must not look like a failed post
+        tab.close()
+
+
+# ── Meta Business Suite: Instagram and Facebook Page posts through business.facebook.com, in the browser of a
+# Facebook login that manages the Page (the Instagram account is linked to it there, so its own login is not needed) ──
+
+MBS_POST = "https://business.facebook.com/latest/composer/"
+MBS_REEL = "https://business.facebook.com/latest/reels_composer/"
+#: the "Publish via" picker: which of the Page and its Instagram account the post goes to
+MBS_VIA = r"""[...document.querySelectorAll('[role=combobox]')].find(e => e.offsetParent !== null && e.getBoundingClientRect().y < 400 && !e.isContentEditable && !e.querySelector('[contenteditable]') && e.tagName !== 'INPUT')"""
+MBS_OPTIONS = r"""[...document.querySelectorAll('[role=option]')].filter(o => o.offsetParent !== null && !/^(uložit předvolby|save preferences)/i.test((o.innerText || '').trim()))"""
+MBS_TEXT = r"""[...document.querySelectorAll('[contenteditable=true]')].filter(e => e.offsetParent !== null)[0]"""
+
+
+def _mbs_button(pattern: str, where: str = "") -> str:
+    """The visible button whose own text matches `pattern` (zero-width spaces ignored); `where` filters by position."""
+    return (r"""[...document.querySelectorAll('[role=button], button')].filter(b => b.offsetParent !== null"""
+            + (f" && ({where})" if where else "")
+            + r""").find(b => new RegExp('""" + pattern + r"""', 'i').test((b.innerText || b.getAttribute('aria-label') || '').replace(/[​\s]+/g, ' ').trim()))""")
+
+
+MBS_ADD_MEDIA = _mbs_button("^(přidat fotku/video|add photo/video)$")
+MBS_ADD_VIDEO = _mbs_button("^(přidání videa|přidat video|add video)$")
+MBS_ADD_COVER = _mbs_button("^(nahrát obrázek|upload image)$")
+MBS_REMOVE = r"""[...document.querySelectorAll('[role=button], button')].filter(b => b.offsetParent !== null && /^(odebrat fotku|odebrat video|odstranit|remove photo|remove video|remove)$/i.test((b.innerText || b.getAttribute('aria-label') || '').replace(/[​\s]+/g, ' ').trim())).length"""
+MBS_NEXT = _mbs_button("^(další|next)$", "b.getBoundingClientRect().y > 600")
+MBS_SHARE_NOW = _mbs_button("^(sdílet nyní|share now)$")
+MBS_PUBLISH_POST = _mbs_button("^(zveřejnit|publish)$")
+MBS_PUBLISH_REEL = _mbs_button("^(sdílet|share)$", "b.getBoundingClientRect().y > 600")
+MBS_CANCEL = _mbs_button("^(zrušit|cancel|zpět|back)$", "b.getBoundingClientRect().y > 600")
+MBS_DISCARD = _mbs_button("^(zahodit změny|discard changes|discard|zahodit)$")
+MBS_PROBLEM = r"""[...document.querySelectorAll('[role=alert], [role=dialog]')].map(e => e.innerText).join(' ')"""
+MBS_FAILED = r"""/nepodařilo|nelze zveřejnit|could not|couldn't|something went wrong|něco se pokazilo/i.test(""" + MBS_PROBLEM + ")"
+
+
+def _mbs_ready(button: str) -> str:
+    return f"(() => {{ const b = {button}; return !!b && b.getAttribute('aria-disabled') !== 'true'; }})()"
+
+
+def _mbs_pick(tab: "Tab", asset: str) -> None:
+    """Leave exactly `asset` ticked in "Publish via" (Business Suite remembers the last choice)."""
+    if not tab.wait(MBS_VIA, 40):
+        raise SystemExit("Meta Business Suite did not open its composer (is the Facebook login signed in?); nothing was posted")
+    tab.click(MBS_VIA)
+    if not tab.wait(f"({MBS_OPTIONS}).length > 0", 15):
+        raise SystemExit("the 'Publish via' list did not open; nothing was posted")
+    names = tab.js(f"({MBS_OPTIONS}).map(o => (o.innerText || '').trim())") or []
+    if asset not in names:
+        tab.key("Escape")
+        raise SystemExit(f"Meta Business Suite does not offer {asset!r} here (it offers {names}); nothing was posted")
+    for name in names:
+        one = f"({MBS_OPTIONS}).find(o => (o.innerText || '').trim() === {json.dumps(name)})"
+        on = tab.js(f"(() => {{ const o = {one}; return !!o && o.getAttribute('aria-selected') === 'true'; }})()")
+        if bool(on) != (name == asset):
+            tab.click(one)
+            time.sleep(1.5)
+    tab.key("Escape")
+    time.sleep(1.5)
+    shown = _norm((tab.js(f"(({MBS_VIA}) || {{}}).innerText || ''") or "").replace("​", ""))
+    if shown != asset:
+        raise SystemExit(f"'Publish via' shows {shown!r}, not only {asset!r}; nothing was posted")
+
+
+def business_suite(d: dict, send: bool) -> str:
+    """An Instagram post or reel, or a Facebook Page post, through Meta Business Suite."""
+    acc = json.loads(os.environ.get("PUBLISHER_ACCOUNT_JSON") or "{}")
+    instagram = d["kind"].startswith("instagram")
+    asset = (acc.get("handle") if instagram else acc.get("label")) or d["expected_name"]
+    reel = d["kind"] == "instagram-reel"
+    files = [m["path"] for m in d.get("media") or []]
+    cover = d.get("cover_path")
+    tab = Tab(MBS_REEL if reel else MBS_POST, "facebook")
+    try:
+        tab.wait("document.readyState === 'complete'", 40)
+        time.sleep(6)
+        if "business.facebook.com" not in (tab.js("location.host") or ""):
+            raise SystemExit("the Facebook login is not signed in to Meta Business Suite; nothing was posted")
+        _mbs_pick(tab, asset)
+        for i, f in enumerate(files):
+            if reel:
+                tab.choose(MBS_ADD_VIDEO, [f])
+                if not tab.wait(r"/100\s*%|1080\s*x/.test(document.body.innerText)", 600):
+                    raise SystemExit("Meta Business Suite did not finish taking the video; nothing was posted")
+            else:
+                before = tab.js(MBS_REMOVE) or 0
+                tab.choose(MBS_ADD_MEDIA, [f])
+                if not tab.wait(f"({MBS_REMOVE}) > {before}", 600 if f.lower().endswith(".mp4") else 120):
+                    raise SystemExit(f"Meta Business Suite did not take file {i + 1}; nothing was posted")
+            time.sleep(2)
+        if cover:
+            if not reel:
+                raise SystemExit("a cover picture goes with a reel; nothing was posted")
+            if not tab.js(f"!!({MBS_ADD_COVER})"):
+                raise SystemExit("no 'Upload image' for the reel's cover in Meta Business Suite; nothing was posted")
+            tab.choose(MBS_ADD_COVER, [cover])
+            time.sleep(6)
+        if d["text"]:
+            tab.click(MBS_TEXT)
+            time.sleep(1)
+            tab.type_lines(d["text"], newline_shift=False)
+            time.sleep(2)
+            typed = tab.js(f"(({MBS_TEXT}) || {{}}).innerText || ''") or ""
+            if _norm(d["text"])[:200] not in _norm(typed):
+                raise SystemExit("the text box does not hold the approved text; nothing was posted")
+            _uncover(tab, MBS_TEXT, "the text box")  # closes the list of suggested accounts after "@VisegradFund"
+        if reel:
+            for _ in range(3):  # Create > (Edit) > Share
+                if tab.js(f"!!({MBS_SHARE_NOW})"):
+                    break
+                if not tab.wait(_mbs_ready(MBS_NEXT), 600):
+                    raise SystemExit("the reel's Next button stays disabled; nothing was posted")
+                tab.click(MBS_NEXT)
+                time.sleep(6)
+            if not tab.js(f"!!({MBS_SHARE_NOW})"):
+                raise SystemExit("the reel did not reach its Share step; nothing was posted")
+            tab.click(MBS_SHARE_NOW)  # publish now, not scheduled in Meta's own planner
+            time.sleep(1.5)
+        button = MBS_PUBLISH_REEL if reel else MBS_PUBLISH_POST
+        if not tab.wait(_mbs_ready(button), 600):
+            raise SystemExit("the Publish button stays disabled (a file not accepted?); nothing was posted")
+        what = f"{len(files)} file(s)" + (", cover" if cover else "")
+        if not send:
+            for _ in range(3):  # Cancel (a reel steps back first), then confirm throwing the draft away
+                if tab.js(f"!!({MBS_DISCARD})"):
+                    break
+                tab.click(MBS_CANCEL)
+                time.sleep(2.5)
+            tab.click(MBS_DISCARD)
+            time.sleep(2)
+            return f"check ok: Meta Business Suite, {asset} only, {what}, text in, {'Share' if reel else 'Publish'} ready; discarded, nothing posted"
+        start = tab.js("location.href")
+        tab.click(button)
+        done = (f"location.href !== {json.dumps(start)} || /zveřejněn|byl sdílen|byl publikován|published|shared|is live|ve frontě/i.test("
+                + MBS_PROBLEM.replace("[role=alert], [role=dialog]", "[role=alert], [role=status], [role=dialog]") + ")")
+        if not tab.wait(f"({done}) || ({MBS_FAILED})", 900):
+            raise unknown("Meta Business Suite did not confirm within 15 minutes")
+        if tab.js(MBS_FAILED) and not tab.js(done):
+            raise unknown(f"Meta Business Suite reported a problem: {_norm(tab.js(MBS_PROBLEM) or '')[:120]!r}")
+        return f"posted through Meta Business Suite to {asset}"
+    finally:
         tab.close()
 
 

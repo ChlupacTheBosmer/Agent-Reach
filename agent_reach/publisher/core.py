@@ -71,6 +71,17 @@ def home(account_id: str):
     return store.data_dir() / "accounts" / account_id
 
 
+#: an account posted through Meta Business Suite: these post kinds, in the browser of a Facebook login that manages
+#: the Page; first comments are not built for it
+VIA = {"business-suite": {"instagram": {"instagram-post", "instagram-reel"}, "facebookpage": {"facebook-page-post"}}}
+
+
+def home_of(db, account_id: str) -> str:
+    """The account whose browser home this account uses: its own, or the Facebook login's for Business Suite."""
+    r = db.execute("SELECT home FROM accounts WHERE id=?", (account_id,)).fetchone()
+    return (r[0] if r and r[0] else account_id)
+
+
 #: browser language by exit country; anywhere else the browser speaks the team's Czech (a Czech person abroad), never
 #: the exit's language: the senders read the sites' Czech and English labels
 LOCALES = {"CZ": "cs-CZ", "SK": "sk-SK", "PL": "pl-PL", "HU": "hu-HU"}
@@ -159,6 +170,8 @@ def create_account(db, body: dict, actor: str) -> dict:
     if not label or not owner:
         raise Refused("label and owner are required")
     route = NETWORKS[network]["route"]
+    if body.get("via"):
+        return _create_via(db, network, label, owner, body, actor)
     proxy = (body.get("proxy") or "").strip()
     setup = {}
     platform = body.get("browser_platform")
@@ -181,13 +194,34 @@ def create_account(db, body: dict, actor: str) -> dict:
             setup["browser_platform"] = platform  # browser accounts never go out from the server's own address
     acc = {"id": f"{network}-{slug(label)}", "network": network, "label": label, "owner": owner, "route": route,
            "handle": (body.get("handle") or "").strip().lstrip("@"), "proxy": proxy,
-           "status": "needs-login" if route == "browser" else "needs-credentials", "created": time.time()}
+           "status": "needs-login" if route == "browser" else "needs-credentials", "created": time.time(), "via": "", "home": ""}
     if db.execute("SELECT 1 FROM accounts WHERE id=?", (acc["id"],)).fetchone():
         raise Refused(f"account {acc['id']} exists")
-    db.execute("INSERT INTO accounts VALUES (:id,:network,:label,:owner,:route,:handle,:proxy,:status,:created)", acc)
+    db.execute("INSERT INTO accounts(id, network, label, owner, route, handle, proxy, status, created, via, home) "
+               "VALUES (:id,:network,:label,:owner,:route,:handle,:proxy,:status,:created,:via,:home)", acc)
     if setup:
         in_home(acc["id"], "configure", {k: v for k, v in setup.items() if k != "country"})
     store.log(db, actor, "account.create", {**public(acc), "proxy_country": setup.get("country", "")})
+    return public(acc)
+
+
+def _create_via(db, network: str, label: str, owner: str, body: dict, actor: str) -> dict:
+    """An account posted through Meta Business Suite: it lives in the browser of an existing Facebook login (`home`),
+    so it needs no login and no proxy of its own (it goes out the way that login does)."""
+    via = str(body.get("via"))
+    if network not in VIA.get(via, {}):
+        raise Refused(f"through {via} only {', '.join(VIA.get(via, {})) or 'nothing'} can be added")
+    login = account(db, str(body.get("home") or ""))
+    if login["network"] != "facebook" or login.get("via"):
+        raise Refused("Business Suite needs a Facebook login that manages the Page: give that account as home")
+    acc = {"id": f"{network}-{slug(label)}", "network": network, "label": label, "owner": owner, "route": "browser",
+           "handle": (body.get("handle") or "").strip().lstrip("@"), "proxy": login["proxy"], "created": time.time(),
+           "status": "new", "via": via, "home": login["id"]}
+    if db.execute("SELECT 1 FROM accounts WHERE id=?", (acc["id"],)).fetchone():
+        raise Refused(f"account {acc['id']} exists")
+    db.execute("INSERT INTO accounts(id, network, label, owner, route, handle, proxy, status, created, via, home) "
+               "VALUES (:id,:network,:label,:owner,:route,:handle,:proxy,:status,:created,:via,:home)", acc)
+    store.log(db, actor, "account.create", public(acc))
     return public(acc)
 
 
@@ -202,8 +236,10 @@ def delete_account(db, account_id: str, actor: str) -> dict:
     if holding:
         _run_job(account_id, "close", {}, 120)
         _release(account_id)
+    shared_home = home_of(db, account_id) != account_id  # a Business Suite account borrows a login: never delete that
     db.execute("DELETE FROM accounts WHERE id=?", (account_id,))
-    shutil.rmtree(home(account_id), ignore_errors=True)
+    if not shared_home:
+        shutil.rmtree(home(account_id), ignore_errors=True)
     store.log(db, actor, "account.delete", {"account": account_id})
     return {"ok": True}
 
@@ -280,6 +316,13 @@ def normalize(db, body: dict) -> dict:
     if kind not in net["kinds"]:
         raise Refused(f"{acc['network']} supports {', '.join(net['kinds'])}")
     spec = net["kinds"][kind]
+    if acc.get("via"):
+        if kind not in VIA[acc["via"]].get(acc["network"], ()):
+            raise Refused(f"{kind} cannot go through Meta Business Suite; it takes {', '.join(sorted(VIA[acc['via']].get(acc['network'], ())))}")
+        if (body.get("options") or {}).get("first_comment"):
+            raise Refused("a first comment is not available through Meta Business Suite yet; leave it empty")
+        if (body.get("options") or {}).get("cover") and kind != "instagram-reel":
+            raise Refused("through Meta Business Suite a cover picture goes with a reel only")
     text = (body.get("text") or "").strip()
     if not text and spec["text"] and not spec.get("text_optional"):
         raise Refused("the post has no text")
@@ -519,11 +562,19 @@ def _run_job(account_id: str, command: str, payload: dict, timeout: float) -> di
             db.close()
         if problem:
             return {"ok": False, "error": problem}
-    h = home(account_id)
+    db = store.connect()
+    try:
+        owner_home = home_of(db, account_id)
+        row = db.execute("SELECT via, label, handle FROM accounts WHERE id=?", (account_id,)).fetchone()
+        via, about = (row[0], {"label": row[1], "handle": row[2]}) if row else ("", {})
+    finally:
+        db.close()
+    h = home(owner_home)
     h.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "HOME": str(h), "PUBLISHER_ACCOUNT": account_id, "PUBLISHER_DATA": str(store.data_dir())}
+    env = {**os.environ, "HOME": str(h), "PUBLISHER_ACCOUNT": account_id, "PUBLISHER_DATA": str(store.data_dir()),
+           "PUBLISHER_VIA": via or ""}
     with contextlib.suppress(Exception):
-        env["PUBLISHER_ACCOUNT_JSON"] = json.dumps({"handle": _ACCOUNTS_CACHE.get(account_id, "")})
+        env["PUBLISHER_ACCOUNT_JSON"] = json.dumps({**about, "handle": _ACCOUNTS_CACHE.get(account_id, about.get("handle", ""))})
     try:
         p = subprocess.run([sys.executable, "-m", "agent_reach.publisher.job", command], input=json.dumps(payload),
                            capture_output=True, text=True, timeout=timeout, env=env)

@@ -81,6 +81,8 @@ def fetch_status() -> dict:
 
 def collect_account(db, account_id: str, actor: str = "publisher", manual: bool = False) -> dict:
     acc = core.account(db, account_id)
+    if acc.get("via"):
+        raise core.Refused(f"{acc['label']} posts through Meta Business Suite; its comments and numbers are not read yet")
     now = time.time()
     st = store.rows(db.execute("SELECT * FROM collect_state WHERE account=?", (account_id,)))
     st = st[0] if st else {}
@@ -170,7 +172,7 @@ def collect_due(db, now: float | None = None) -> dict | None:
     """Collect the one account most overdue (logged-in accounts only, inside the day window)."""
     now = time.time() if now is None else now
     for acc in store.rows(db.execute("SELECT a.* FROM accounts a LEFT JOIN collect_state c ON c.account=a.id "
-                                     "WHERE a.status='ok' ORDER BY COALESCE(c.next_at, 0)")):
+                                     "WHERE a.status='ok' AND a.via='' ORDER BY COALESCE(c.next_at, 0)")):
         st = store.rows(db.execute("SELECT next_at FROM collect_state WHERE account=?", (acc["id"],)))
         if (st and st[0]["next_at"] > now) or not _in_window(now, acc["network"]):
             continue
