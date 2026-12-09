@@ -1517,7 +1517,7 @@ def _moved(tab: "Tab", sticker: str, to: str) -> None:
         raise SystemExit(f"could not move the sticker down on the picture ({before} -> {after}); nothing was posted")
 
 
-def _mbs_story_frame(tab: "Tab", i: int, mention: str, link: str, label: str) -> None:
+def _mbs_story_frame(tab: "Tab", i: int, mention: str, link: str, label: str, instagram: bool = True) -> str:
     """Stickers on frame i in Business Suite's picture editor: a mention (the account or Page whose first line in
     the search list is exactly `mention`) moved low, and a link sticker moved just above it. Both start in the middle,
     over the picture's own text."""
@@ -1531,10 +1531,14 @@ def _mbs_story_frame(tab: "Tab", i: int, mention: str, link: str, label: str) ->
         if not tab.wait(MBS_MENTION_BOX, 15):
             raise SystemExit("the mention sticker has no search box; nothing was posted")
         _type_into(tab, MBS_MENTION_BOX, mention, "mention")
-        item = ("[...document.querySelectorAll('[role=option], li, [role=button]')].filter(e => e.offsetParent !== null "
-                f"&& (e.innerText || '').trim().split('\\n')[0].trim().toLowerCase() === {json.dumps(mention.lower())}).pop()")
+        items = "[...document.querySelectorAll('[role=option], li, [role=button]')].filter(e => e.offsetParent !== null)"
+        lines = "(e.innerText || '').trim().split('\\n').map(l => l.trim())"
+        item = f"{items}.filter(e => {lines}[0].toLowerCase() === {json.dumps(mention.lower())}).pop()"
+        if not instagram:  # the Page search finds Pages by handle only; the Page shows under its name: the first Page listed
+            item = f"{items}.find(e => /^(stránka|page)\\b/i.test({lines}[1] || ''))"
         if not tab.wait(item, 20):
             raise SystemExit(f"the mention list does not offer {mention!r}; nothing was posted")
+        mention = tab.js(f"(e => {lines}[0])({item})") or mention
         tab.click(item)
         time.sleep(2)
         if not tab.wait(_mbs_sticker(mention), 10):
@@ -1561,6 +1565,7 @@ def _mbs_story_frame(tab: "Tab", i: int, mention: str, link: str, label: str) ->
         raise SystemExit("the story editor's Apply did not respond; nothing was posted")
     if not tab.wait(f"!({MBS_DIALOG})", 15):
         raise SystemExit("the story editor did not close after Apply; nothing was posted")
+    return mention
 
 
 def _mbs_fb_link(tab: "Tab", link: str) -> None:
@@ -1680,15 +1685,16 @@ def _mbs_story(d: dict, send: bool, asset: str, files: list, instagram: bool) ->
                 raise SystemExit(f"Meta Business Suite did not take file {i + 1}; nothing was posted")
             time.sleep(2)
         opts = d.get("options") or {}
+        mentioned = opts.get("mention", "")
         for i in range(len(files)):  # the mention on every frame; the link on the first (a sticker on Instagram)
             link = opts.get("link", "") if i == 0 and instagram else ""
             if opts.get("mention") or link:
-                _mbs_story_frame(tab, i, opts.get("mention", ""), link, opts.get("link_text", ""))
+                mentioned = _mbs_story_frame(tab, i, opts.get("mention", ""), link, opts.get("link_text", ""), instagram)
         if opts.get("link") and not instagram:
             _mbs_fb_link(tab, opts["link"])
         if not tab.wait(_mbs_ready(MBS_SHARE_STORY), 600):
             raise SystemExit("the story's Share button stays disabled (a file not accepted?); nothing was posted")
-        what = f"{len(files)} frame(s)" + (", link" if opts.get("link") else "") + (f", mention {opts['mention']}" if opts.get("mention") else "")
+        what = f"{len(files)} frame(s)" + (", link" if opts.get("link") else "") + (f", mention {mentioned}" if mentioned else "")
         if not send:
             for _ in range(3):
                 if tab.js(f"!!({MBS_DISCARD})"):
