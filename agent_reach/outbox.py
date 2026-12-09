@@ -1468,12 +1468,21 @@ MBS_INPUTS = "[...document.querySelectorAll('input:not([type]), input[type=text]
 MBS_APPLY = _mbs_button("^(použít|apply)$", "b.getAttribute('aria-disabled') !== 'true'")
 MBS_SHARE_NOW_STORY = _mbs_button("^(sdílet|share)$", "b.getBoundingClientRect().y < 600 && b.getBoundingClientRect().x > 250")
 MBS_SHARE_STORY = _mbs_button("^(sdílet|share)$", "b.getBoundingClientRect().y > 600")
-#: the link sticker on the story picture (it starts in the middle, over the picture's own text)
-MBS_STICKER = r"""[...document.querySelectorAll('[role=dialog] *')].filter(e => e.offsetParent !== null && e.children.length <= 3 && /🔗/.test(e.innerText || '') && e.getBoundingClientRect().x > 1000).sort((a, b) => a.getBoundingClientRect().width - b.getBoundingClientRect().width)[0]"""
-#: a story file is taken once its own Edit button is there (Remove shows while it still uploads) and no upload is running
-MBS_STORY_EDITS = MBS_MEDIA_EDIT.replace(".find(", ".filter(").rstrip() + ".length"
-MBS_UPLOADING = r"""/nahrávají se média|nahrává se|uploading media|uploading/i.test(document.body.innerText)"""
-MBS_STORY_BOTTOM = r"""(() => { const p = [...document.querySelectorAll('[role=dialog] img, [role=dialog] canvas, [role=dialog] video')].filter(e => e.offsetParent !== null && e.getBoundingClientRect().x > 1000).sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height)[0]; if (!p) return null; const r = p.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height * 0.8]; })()"""
+MBS_MENTION = _mbs_button("^(zmínit|mention)$", "!!b.closest('[role=dialog]')")
+
+
+def _mbs_sticker(text: str) -> str:
+    """The sticker on the story picture (right side of the editor) that shows `text` (case ignored)."""
+    return ("[...document.querySelectorAll('[role=dialog] *')].filter(e => e.offsetParent !== null && e.children.length <= 3 "
+            f"&& (e.innerText || '').toLowerCase().includes({json.dumps(text.lower())}) && e.getBoundingClientRect().x > 1000)"
+            ".sort((a, b) => a.getBoundingClientRect().width - b.getBoundingClientRect().width)[0]")
+
+
+def _mbs_spot(share: float) -> str:
+    """The point at `share` of the story picture's height, in its middle."""
+    return ("(() => { const p = [...document.querySelectorAll('[role=dialog] img, [role=dialog] canvas, [role=dialog] video')]"
+            ".filter(e => e.offsetParent !== null && e.getBoundingClientRect().x > 1000).sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height)[0]; "
+            f"if (!p) return null; const r = p.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height * {share}]; }})()")
 
 
 def _type_into(tab: "Tab", index: int, text: str, what: str) -> None:
@@ -1488,16 +1497,32 @@ def _type_into(tab: "Tab", index: int, text: str, what: str) -> None:
         raise SystemExit(f"the {what} field does not hold {text!r}; nothing was posted")
 
 
-def _mbs_story_link(tab: "Tab", d: dict, instagram: bool) -> None:
-    """A link on the story's first frame. Instagram: a link sticker (Edit > More stickers > Link), moved to the lower
-    part of the picture. Facebook: the swipe-up link ('Add link'), which Instagram does not show."""
-    link, label = d["options"]["link"], d["options"].get("link_text", "")
-    if instagram:
-        if not tab.click(MBS_MEDIA_EDIT) or not tab.wait(MBS_MORE_STICKERS, 20):
-            raise SystemExit("the story picture's editor did not open; nothing was posted")
-        tab.click(MBS_MORE_STICKERS)
+def _mbs_story_frame(tab: "Tab", i: int, mention: str, link: str, label: str) -> None:
+    """Stickers on frame i in Business Suite's picture editor: a mention (the account or Page whose first line in
+    the search list is exactly `mention`) moved low, and a link sticker moved just above it. Both start in the middle,
+    over the picture's own text."""
+    edit = f"[...document.querySelectorAll('[role=button], button')].filter(b => b.offsetParent !== null && b.getBoundingClientRect().x > 250 && /^(upravit|edit)$/i.test((b.innerText || '').trim()))[{i}]"
+    if not tab.click(edit) or not tab.wait(MBS_MENTION, 20):
+        raise SystemExit(f"the editor of story frame {i + 1} did not open (a video?); nothing was posted")
+    if mention:
+        tab.click(MBS_MENTION)
+        if not tab.wait(f"({MBS_INPUTS}).length >= 1", 15):
+            raise SystemExit("the mention sticker asks for no name; nothing was posted")
+        _type_into(tab, 0, mention, "mention")
+        item = ("[...document.querySelectorAll('[role=option], li, [role=button]')].filter(e => e.offsetParent !== null "
+                f"&& (e.innerText || '').trim().split('\\n')[0].trim().toLowerCase() === {json.dumps(mention.lower())}).pop()")
+        if not tab.wait(item, 20):
+            raise SystemExit(f"the mention list does not offer {mention!r}; nothing was posted")
+        tab.click(item)
+        time.sleep(2)
+        if not tab.wait(_mbs_sticker(mention), 10):
+            raise SystemExit(f"the mention of {mention!r} is not on frame {i + 1}; nothing was posted")
+        tab.drag(_mbs_sticker(mention), _mbs_spot(0.88))
+        time.sleep(1)
+    if link:
+        tab.click(_mbs_button("^(další samolepky|more stickers)$", "!!b.closest('[role=dialog]')"))
         if not tab.wait(MBS_LINK_STICKER, 15):
-            raise SystemExit("the story editor offers no link sticker (a video?); nothing was posted")
+            raise SystemExit("the story editor offers no link sticker; nothing was posted")
         tab.click(MBS_LINK_STICKER)
         if not tab.wait(f"({MBS_INPUTS}).length >= 1", 15):
             raise SystemExit("the link sticker asks for no link; nothing was posted")
@@ -1506,21 +1531,24 @@ def _mbs_story_link(tab: "Tab", d: dict, instagram: bool) -> None:
             _type_into(tab, 1, label, "sticker text")
         tab.click(MBS_APPLY)  # the sticker's own Apply comes first, the editor's is at the bottom
         time.sleep(2)
-        if not tab.wait(MBS_STICKER, 10):
+        if not tab.wait(_mbs_sticker("🔗"), 10):
             raise SystemExit("the link sticker is not on the picture; nothing was posted")
-        tab.drag(MBS_STICKER, MBS_STORY_BOTTOM)
+        tab.drag(_mbs_sticker("🔗"), _mbs_spot(0.76))
         time.sleep(1)
-        if not tab.click(MBS_APPLY):
-            raise SystemExit("the story editor's Apply did not respond; nothing was posted")
-        if not tab.wait(f"!({MBS_DIALOG})", 15):
-            raise SystemExit("the story editor did not close after Apply; nothing was posted")
-    else:
-        if not tab.click(MBS_FB_LINK) or not tab.wait(f"({MBS_INPUTS}).length >= 1", 15):
-            raise SystemExit("the story's 'Add link' did not open; nothing was posted")
-        _type_into(tab, 0, link, "story link")
-        tab.click(MBS_APPLY)
-        if not tab.wait(f"!({MBS_DIALOG})", 15):
-            raise SystemExit("the link window did not close after Apply; nothing was posted")
+    if not tab.click(MBS_APPLY):
+        raise SystemExit("the story editor's Apply did not respond; nothing was posted")
+    if not tab.wait(f"!({MBS_DIALOG})", 15):
+        raise SystemExit("the story editor did not close after Apply; nothing was posted")
+
+
+def _mbs_fb_link(tab: "Tab", link: str) -> None:
+    """Facebook's swipe-up link on the first frame ('Add link'; Instagram does not show it)."""
+    if not tab.click(MBS_FB_LINK) or not tab.wait(f"({MBS_INPUTS}).length >= 1", 15):
+        raise SystemExit("the story's 'Add link' did not open; nothing was posted")
+    _type_into(tab, 0, link, "story link")
+    tab.click(MBS_APPLY)
+    if not tab.wait(f"!({MBS_DIALOG})", 15):
+        raise SystemExit("the link window did not close after Apply; nothing was posted")
 
 
 def business_suite(d: dict, send: bool) -> str:
@@ -1629,11 +1657,16 @@ def _mbs_story(d: dict, send: bool, asset: str, files: list, instagram: bool) ->
             if not tab.wait(f"({MBS_STORY_EDITS}) > {before} && !{MBS_UPLOADING}", 600 if f.lower().endswith(".mp4") else 120):
                 raise SystemExit(f"Meta Business Suite did not take file {i + 1}; nothing was posted")
             time.sleep(2)
-        if (d.get("options") or {}).get("link"):
-            _mbs_story_link(tab, d, instagram)
+        opts = d.get("options") or {}
+        for i in range(len(files)):  # the mention on every frame; the link on the first (a sticker on Instagram)
+            link = opts.get("link", "") if i == 0 and instagram else ""
+            if opts.get("mention") or link:
+                _mbs_story_frame(tab, i, opts.get("mention", ""), link, opts.get("link_text", ""))
+        if opts.get("link") and not instagram:
+            _mbs_fb_link(tab, opts["link"])
         if not tab.wait(_mbs_ready(MBS_SHARE_STORY), 600):
             raise SystemExit("the story's Share button stays disabled (a file not accepted?); nothing was posted")
-        what = f"{len(files)} frame(s)" + (", link" if (d.get("options") or {}).get("link") else "")
+        what = f"{len(files)} frame(s)" + (", link" if opts.get("link") else "") + (f", mention {opts['mention']}" if opts.get("mention") else "")
         if not send:
             for _ in range(3):
                 if tab.js(f"!!({MBS_DISCARD})"):

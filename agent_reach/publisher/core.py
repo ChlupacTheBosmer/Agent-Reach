@@ -34,7 +34,7 @@ NETWORKS = {
         "facebook-message": {"text": 2000, "images": 0, "target": "person"}}},
     "facebookpage": {"route": "browser", "kinds": {
         "facebook-page-post": {"text": 5000, "images": 10, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment", "cover"]},
-        "facebook-page-story": {"text": 0, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["link"]},
+        "facebook-page-story": {"text": 0, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["link", "mention"]},
         "facebook-comment-reply": {"text": 2000, "images": 0, "target": "comment"}}},
     "instagram": {"route": "browser", "kinds": {
         "instagram-post": {"text": 2200, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["first_comment", "cover", "collaborators"]},
@@ -42,7 +42,7 @@ NETWORKS = {
         "instagram-comment-reply": {"text": 2200, "images": 0, "target": "comment"},
         "instagram-follow": {"text": 0, "images": 0, "target": "account", "action": "follow"},
         # a story: one frame per file (pictures best 1080x1920), through Meta Business Suite only; `link` = a link sticker
-        "instagram-story": {"text": 0, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["link", "link_text"]}}},
+        "instagram-story": {"text": 0, "images": 10, "min_media": 1, "target": "own", "media": "image or video", "mix": True, "options": ["link", "link_text", "mention"]}}},
     "linkedinpage": {"route": "browser", "kinds": {
         "linkedin-page-post": {"text": 3000, "images": 9, "target": "own", "media": "image, video or document", "options": ["first_comment", "document_title", "cover"]},
         "linkedin-comment-reply": {"text": 1250, "images": 0, "target": "comment"}}},
